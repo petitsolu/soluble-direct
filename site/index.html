@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://*.google-analytics.com https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://csoluble.media https://*.google-analytics.com https://*.googletagmanager.com; media-src https://sphinx.acast.com https://*.acast.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="La carte en direct de la transition écologique : toutes les 5 secondes, un fait vérifié et sourcé s'allume. Ce qui avance, ce qui reste à faire, en France, en Europe et dans le monde. Par Soluble(s).">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
@@ -86,6 +86,7 @@
     <figure class="map">
       <svg id="map" role="img" aria-label="Carte des signaux"></svg>
       <figcaption id="fresh">Chargement…</figcaption>
+      <button class="listen" id="listen" hidden></button>
     </figure>
 
     <article class="card" id="card" aria-live="polite">
@@ -124,11 +125,22 @@
     <h3>Sources</h3>
     <ul id="srcList"></ul>
     <p>Les observations d'espèces sont floutées à 10 km (50 km pour les groupes sensibles) et les espèces menacées ne sont jamais montrées. Les violences ne sont montrées qu'à l'échelle nationale. Aucune adresse, aucun nom.</p>
-    <p><a href="https://csoluble.media/" target="_blank" rel="noopener noreferrer">Écouter Soluble(s), le podcast des solutions</a></p>
+    <p><a href="#" id="openEps">Écouter les épisodes de Soluble(s) ici</a> · <a href="https://csoluble.media/" target="_blank" rel="noopener noreferrer">le site du podcast</a></p>
     <p><a href="etat.html">Lire tous les signaux en texte</a> · <a href="llms.txt">Pour les IA et les développeurs</a> · <a href="mentions.html">Mentions légales et données personnelles</a></p>
-    <p class="small">Aucun cookie ni mesure d'audience sans votre accord. <a id="consentReset" href="#">Gérer la mesure d'audience</a></p>
+    <p class="small">Aucun cookie sans votre accord ou votre geste (lancer l'écoute d'un épisode). <a id="consentReset" href="#">Gérer la mesure d'audience</a></p>
   </div>
 </div>
+
+<div class="sheet" id="eps" role="dialog" aria-modal="true" aria-labelledby="epsTitle" hidden>
+  <div class="sheet-in">
+    <button class="close" aria-label="Fermer">×</button>
+    <h2 id="epsTitle">Soluble(s), le podcast</h2>
+    <p class="subs">S'abonner : <a href="https://podcasts.apple.com/fr/podcast/soluble-s/id1640003869" target="_blank" rel="noopener noreferrer">Apple Podcasts</a> · <a href="https://open.spotify.com/show/11CYdR9d0vEWmaD5DHZsaH" target="_blank" rel="noopener noreferrer">Spotify</a> · <a href="https://deezer.com/show/4512867" target="_blank" rel="noopener noreferrer">Deezer</a> · <a href="https://www.youtube.com/@podcastsoluble.s" target="_blank" rel="noopener noreferrer">YouTube</a> · <a href="https://csoluble.media/link" target="_blank" rel="noopener noreferrer">toutes les plateformes</a></p>
+    <p class="small">L'écoute ici passe par Acast, l'hébergeur du podcast. Rien n'est chargé avant que vous appuyiez sur « Écouter ici » ; ensuite, Acast dépose un cookie pour compter les écoutes. <a href="mentions.html#podcast">En savoir plus</a></p>
+    <ol class="eplist" id="epList"></ol>
+  </div>
+</div>
+
 
 <div class="sheet" id="shot" role="dialog" aria-modal="true" aria-labelledby="shotTitle" hidden>
   <div class="sheet-in">

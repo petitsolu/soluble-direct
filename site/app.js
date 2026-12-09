@@ -49,6 +49,16 @@
   const SCALES = ['fr', 'eu', 'mo', 'po'];
   const EP_OK = /^https:\/\/csoluble\.media\/[A-Za-z0-9\-._~\/%]*$/;
   const CANON = 'https://direct.csoluble.media/';
+  // Liens d'épisodes acceptés (même liste que dans build.py) : tout le reste est ignoré
+  const EPS_OK = {
+    p: EP_OK,
+    img: /^https:\/\/csoluble\.media\/wp-content\/uploads\/[A-Za-z0-9\-._~\/%]+\.(?:webp|jpe?g|png)$/i,
+    a: /^https:\/\/sphinx\.acast\.com\/[A-Za-z0-9\-._~\/%]+\.mp3$/,
+    sp: /^https:\/\/open\.spotify\.com\/episode\/[A-Za-z0-9]+$/,
+    ap: /^https:\/\/podcasts\.apple\.com\/[A-Za-z0-9\-._~\/%?=&]+$/,
+    dz: /^https:\/\/(?:(?:www\.)?deezer\.com\/[A-Za-z0-9\-._~\/%?=&]+|link\.deezer\.com\/s\/[A-Za-z0-9]+)$/,
+    yt: /^https:\/\/(?:youtu\.be|www\.youtube\.com)\/[A-Za-z0-9\-._~\/%?=&]+$/
+  };
   const STEP_MS = 5000, REFRESH_MS = 10 * 60 * 1000, STALE_MS = 3 * 3600 * 1000;
   const NS = 'http://www.w3.org/2000/svg';
   const PATH_OK = /^[MLHVCSQTAZmlhvcsqtaz0-9.,\-\s]+$/;
@@ -84,7 +94,13 @@
       u: EP_OK.test(e.u || '') ? e.u : null, ut: str(e.ut, 80)
     }));
     const g = Date.parse(raw.generated);
-    return {events: ev, generated: Number.isFinite(g) ? g : null};
+    const eps = (Array.isArray(raw.episodes) ? raw.episodes : []).slice(0, 80).map(x => {
+      const o = {id: str(x && x.id, 12), n: /^\d{1,4}$/.test(x && x.n || '') ? x.n : '', t: str(x && x.t, 160), g: str(x && x.g, 80),
+                 d: /^\d{4}-\d{2}-\d{2}$/.test(x && x.d || '') ? x.d : '', dur: str(x && x.dur, 10), q: str(x && x.q, 220)};
+      for (const k in EPS_OK) if (x && typeof x[k] === 'string' && EPS_OK[k].test(x[k])) o[k] = x[k];
+      return o;
+    }).filter(o => o.p && o.t);
+    return {events: ev, episodes: eps, generated: Number.isFinite(g) ? g : null};
   }
 
   /* ---------- carte ---------- */
@@ -153,7 +169,11 @@
     $('ctx').textContent = e.c;
     const ep = $('ep');
     ep.hidden = !e.u;
-    if (e.u) { ep.href = e.u; ep.textContent = e.s === 'po' ? "Écouter l'épisode ↗" : 'Sur ce sujet dans Soluble(s) : ' + (e.ut || 'écouter') + ' ↗'; }
+    if (e.u) {
+      const ici = !!episodeDe(e.u); // l'épisode est dans la liste : il s'ouvre ici, sinon sur csoluble.media
+      ep.href = e.u; ep.target = ici ? '' : '_blank';
+      ep.textContent = (e.s === 'po' ? "Écouter l'épisode" : 'Sur ce sujet dans Soluble(s) : ' + (e.ut || 'écouter')) + (ici ? '' : ' ↗');
+    }
     $('src').textContent = e.src.endsWith(e.w) ? e.src : e.src + ' · ' + e.w;
     card.classList.remove('swap'); void card.offsetWidth; card.classList.add('swap');
 
@@ -373,7 +393,74 @@
   $('play').addEventListener('click', () => (playing ? pause() : (tick(), play())));
   $('next').addEventListener('click', () => { tick(); if (playing) play(); });
   $('share').addEventListener('click', share);
-  $('ep').addEventListener('click', () => { if (playing) pause(); }); // on écoute : la carte s'arrête
+  $('ep').addEventListener('click', ev => {
+    if (playing) pause(); // on écoute : la carte s'arrête
+    const x = current && episodeDe(current.u);
+    if (x) { ev.preventDefault(); ouvrirEpisodes(x.id); }
+  });
+
+  /* ---------- épisodes : liste à déplier, écoute au toucher seulement ---------- */
+  const listEl = $('epList'), listenBtn = $('listen');
+  let audio = null, audioEp = null, listeFaite = false;
+  const norm = u => (u || '').replace(/\/+$/, '') + '/';
+  function episodeDe(u) { return u && DATA && DATA.episodes ? DATA.episodes.find(x => norm(x.p) === norm(u)) : null; }
+  function dateCourte(d) { if (!d) return ''; const [a, m, j] = d.split('-').map(Number); return (j === 1 ? '1er' : j) + ' ' + MOIS[m - 1] + ' ' + a; }
+  const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  function lien(href, txt) { const a = document.createElement('a'); a.href = href; a.textContent = txt; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; }
+  function construireListe() {
+    if (listeFaite || !DATA) return;
+    listeFaite = true;
+    listEl.replaceChildren(...DATA.episodes.map(x => {
+      const li = document.createElement('li'); li.className = 'epi'; li.dataset.id = x.id;
+      const h = document.createElement('button'); h.className = 'epi-h'; h.setAttribute('aria-expanded', 'false');
+      if (x.img) { const im = document.createElement('img'); im.src = x.img; im.alt = ''; im.loading = 'lazy'; im.width = 56; im.height = 56; im.referrerPolicy = 'no-referrer'; h.appendChild(im); }
+      const t = document.createElement('span'); t.className = 'epi-t';
+      const b = document.createElement('b'); b.textContent = x.t;
+      const m = document.createElement('small'); m.textContent = [x.n ? 'Ép. ' + x.n : '', dateCourte(x.d), x.dur].filter(Boolean).join(' · ');
+      t.append(b, m); h.appendChild(t);
+      const body = document.createElement('div'); body.className = 'epi-b'; body.hidden = true;
+      if (x.q) { const q = document.createElement('p'); q.textContent = x.q; body.appendChild(q); }
+      const slot = document.createElement('div'); slot.className = 'epi-audio';
+      if (x.a) { const go = document.createElement('button'); go.className = 'act'; go.textContent = '▶ Écouter ici'; go.addEventListener('click', () => ecouter(x, slot)); slot.appendChild(go); }
+      body.appendChild(slot);
+      const pl = document.createElement('p'); pl.className = 'plat';
+      const liens = [['sp', 'Spotify'], ['ap', 'Apple Podcasts'], ['dz', 'Deezer'], ['yt', 'YouTube']].filter(([k]) => x[k]).map(([k, n]) => lien(x[k], n));
+      liens.push(lien(x.p, "Fiche de l'épisode"));
+      pl.append('Aussi sur : ');
+      liens.forEach((a, i) => { if (i) pl.append(' · '); pl.appendChild(a); });
+      body.appendChild(pl);
+      h.addEventListener('click', () => deplier(li));
+      li.append(h, body);
+      return li;
+    }));
+  }
+  function deplier(li, ouvrir) {
+    const h = li.querySelector('.epi-h'), b = li.querySelector('.epi-b');
+    const on = ouvrir === undefined ? b.hidden : ouvrir;
+    b.hidden = !on; h.setAttribute('aria-expanded', String(on));
+  }
+  function ouvrirEpisodes(id) {
+    construireListe(); openSheet('eps');
+    if (!id) return;
+    const li = listEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (li) { deplier(li, true); li.scrollIntoView({block: 'start'}); li.querySelector('.epi-h').focus(); }
+  }
+  function ecouter(x, slot) {
+    if (audio) { audio.pause(); audio.remove(); document.querySelectorAll('.epi-audio .act').forEach(b => { b.hidden = false; }); }
+    audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = x.a; audioEp = x;
+    audio.addEventListener('play', () => { if (playing) pause(); majEcoute(); });
+    audio.addEventListener('pause', majEcoute);
+    audio.addEventListener('ended', majEcoute);
+    slot.querySelector('.act').hidden = true; slot.appendChild(audio);
+    audio.play().catch(() => {}); // le lecteur reste affiché si le navigateur refuse la lecture automatique
+  }
+  function majEcoute() {
+    const on = audio && !audio.ended;
+    listenBtn.hidden = !on;
+    if (on) listenBtn.textContent = (audio.paused ? '❚❚ ' : '♪ ') + (audioEp.n ? 'Ép. ' + audioEp.n : 'Épisode') + (audio.paused ? ' en pause' : ' en écoute');
+  }
+  listenBtn.addEventListener('click', () => ouvrirEpisodes(audioEp && audioEp.id));
+  $('openEps').addEventListener('click', ev => { ev.preventDefault(); closeSheet(); ouvrirEpisodes(); });
 
   /* ---------- gestes : glisser vers le haut ou la gauche = suivant, vers le bas ou la droite = précédent ---------- */
   let g0 = null;
