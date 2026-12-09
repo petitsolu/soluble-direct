@@ -1475,7 +1475,7 @@ NOMS_THEMES = [('energie', 'Énergie'), ('eau', 'Eau'), ('climat', 'Climat'), ('
                ('egalite', 'Égalité'), ('violences', 'Violences'), ('societe', 'Société')]
 POL_NOMS = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
 REGLES = ["Chaque fait vient d'une donnée publique, avec sa source et sa date, sans retouche.",
-          "Vert : ce qui avance. Rouge : ce qui reste à faire. Blanc : un constat. Une carte qui ne montrerait que les progrès ferait de la communication.",
+          "Vert : ce qui avance. Rouge : ce qui reste à faire. Blanc : un constat. On montre le rouge autant que le vert.",
           "Un chiffre trop long ou invraisemblable n'est jamais tronqué : le fait est écarté.",
           "Espèces menacées jamais montrées ; observations floutées à 10 km, 50 km pour les groupes sensibles.",
           "Violences : chiffres nationaux uniquement. Élus : des parts de femmes, aucun nom. Logement : aucune adresse.",
