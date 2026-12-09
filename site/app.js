@@ -96,7 +96,8 @@
     const g = Date.parse(raw.generated);
     const eps = (Array.isArray(raw.episodes) ? raw.episodes : []).slice(0, 80).map(x => {
       const o = {id: str(x && x.id, 12), n: /^\d{1,4}$/.test(x && x.n || '') ? x.n : '', t: str(x && x.t, 160), g: str(x && x.g, 80),
-                 d: /^\d{4}-\d{2}-\d{2}$/.test(x && x.d || '') ? x.d : '', dur: str(x && x.dur, 10), q: str(x && x.q, 220)};
+                 d: /^\d{4}-\d{2}-\d{2}$/.test(x && x.d || '') ? x.d : '', dur: str(x && x.dur, 10), q: str(x && x.q, 220),
+                 th: Array.isArray(x && x.th) ? x.th.filter(t => typeof t === 'string').slice(0, 6) : []};
       for (const k in EPS_OK) if (x && typeof x[k] === 'string' && EPS_OK[k].test(x[k])) o[k] = x[k];
       return o;
     }).filter(o => o.p && o.t);
@@ -237,9 +238,10 @@
     $('play').textContent = '▶'; $('play').setAttribute('aria-label', 'Lecture'); restartTimer();
   }
   function refreshView() {
-    const po = scale === 'po';
+    const po = scale === 'po', venaitDuPodcast = stage.classList.contains('po');
     stage.classList.toggle('po', po); gridEl.hidden = !po;
-    if (po) { pause(); renderThemes(); renderGrid(); if (audio) majEcoute(); return; } // grille : pas de défilement automatique
+    if (po) { pause(); theme = 'tout'; renderThemes(); renderGrid(); if (audio) majEcoute(); return; } // grille : pas de défilement automatique
+    if (venaitDuPodcast && !(audio && !audio.paused)) playing = true; // retour sur la carte : le défilement reprend, sauf pendant une écoute
     drawMap(); renderThemes(); queue = []; roundSize = 0; past = []; tick(); if (playing) play();
     if (audio) majEcoute();
   }
@@ -448,13 +450,13 @@
     b.hidden = !on; h.setAttribute('aria-expanded', String(on));
   }
   /* onglet Podcast : grille des pochettes, du plus récent au plus ancien ; le lecteur en tête quand on écoute */
-  const gridEl = $('grid'), gridList = $('gridList'), gridSlot = $('gridSlot'), gridNow = $('gridNow');
+  const gridEl = $('grid'), gridList = $('gridList'), gridSlot = $('gridSlot');
   function renderGrid() {
     if (!DATA) return;
     const thDe = new Map(DATA.events.filter(e => e.s === 'po' && e.u).map(e => [norm(e.u), e.th]));
-    const eps = DATA.episodes.filter(x => theme === 'tout' || thDe.get(norm(x.p)) === theme);
+    const eps = DATA.episodes.filter(x => theme === 'tout' || x.th.includes(theme) || thDe.get(norm(x.p)) === theme);
     const par = DATA.events.find(e => e.s === 'po' && e.k === 'parite');
-    $('gridHead').textContent = eps.length + ' épisodes, du plus récent au plus ancien.' + (par && theme === 'tout' ? ' ' + par.b + ' ' + par.t : '');
+    $('gridHead').textContent = eps.length + (eps.length > 1 ? ' épisodes, du plus récent au plus ancien.' : ' épisode.') + (par && theme === 'tout' ? ' ' + par.b + ' ' + par.t : '');
     gridList.replaceChildren(...eps.map(x => {
       const li = document.createElement('li'), b = document.createElement('button');
       b.className = 'tile'; b.dataset.id = x.id; b.setAttribute('aria-label', x.t);
@@ -470,14 +472,13 @@
   // le lecteur (un seul à la fois) va là où l'on regarde : liste ouverte, sinon en tête de la grille
   function placerAudio() {
     const ici = audioEp && (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(audioEp.id)}"] .epi-audio`) : gridSlot);
-    if (audio && ici && audio.parentNode !== ici) ici.appendChild(audio);
+    if (audio && ici && pl.parentNode !== ici) ici.appendChild(pl);
     document.querySelectorAll('.epi').forEach(li => { const b = li.querySelector('.epi-audio .act'); if (b) b.hidden = !!(audio && audioEp && li.dataset.id === audioEp.id); });
-    const enTete = !!(audio && !audio.ended && audio.parentNode === gridSlot);
+    const enTete = !!(audio && !audio.ended && pl.parentNode === gridSlot);
     $('gridPlayer').hidden = !enTete;
-    if (enTete) gridNow.textContent = (audioEp.n ? 'Ép. ' + audioEp.n + ' · ' : '') + audioEp.t;
+    pl.classList.toggle('in-list', openId === 'eps');
     gridList.querySelectorAll('.tile').forEach(t => t.classList.toggle('on', !!(audio && audioEp && t.dataset.id === audioEp.id && !audio.ended)));
   }
-  gridNow.addEventListener('click', () => ouvrirEpisodes(audioEp && audioEp.id));
   function ouvrirEpisodes(id) {
     construireListe(); openSheet('eps');
     if (!id) return;
@@ -485,15 +486,76 @@
     placerAudio();
     if (li) { deplier(li, true); li.scrollIntoView({block: 'start'}); li.querySelector('.epi-h').focus(); }
   }
+  /* ---------- lecteur maison, à la charte : pochette, grand bouton vert, barre, ±15/30 s, vitesse ---------- */
+  const ICO = {
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg>',
+    fwd: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/></svg>'};
+  const pl = document.createElement('div');
+  pl.className = 'pl';
+  pl.innerHTML = '<img class="pl-cov" alt="" width="88" height="88"><div class="pl-head"><p class="pl-k"></p><button class="pl-t"></button></div>'
+    + '<div class="pl-bar"><div class="pl-fill"></div><input class="pl-seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position dans l\'épisode"></div>'
+    + '<div class="pl-times"><span class="pl-cur">0:00</span><span class="pl-rest">-0:00</span></div>'
+    + '<div class="pl-row"><span></span><div class="pl-btns">'
+    + '<button class="pl-skip" data-d="-15" aria-label="Reculer de 15 secondes">' + ICO.back + '<i>15</i></button>'
+    + '<button class="pl-play" aria-label="Lecture">' + ICO.play + '</button>'
+    + '<button class="pl-skip" data-d="30" aria-label="Avancer de 30 secondes">' + ICO.fwd + '<i>30</i></button>'
+    + '</div><span class="pl-end"><button class="pl-speed" aria-label="Vitesse de lecture">1×</button></span></div>';
+  const q = c => pl.querySelector(c);
+  const plPlay = q('.pl-play'), plSeek = q('.pl-seek'), plSpeed = q('.pl-speed');
+  const temps = t => { if (!Number.isFinite(t) || t < 0) t = 0; t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, '0'); return h ? h + ':' + String(m).padStart(2, '0') + ':' + s : m + ':' + s; };
+  function majLecteur() {
+    if (!audio) return;
+    const d = audio.duration, c = audio.currentTime, p = Number.isFinite(d) && d > 0 ? c / d : 0;
+    if (!seeking) plSeek.value = String(Math.round(p * 1000));
+    pl.style.setProperty('--p', (p * 100).toFixed(2) + '%');
+    q('.pl-cur').textContent = temps(c);
+    q('.pl-rest').textContent = Number.isFinite(d) ? '-' + temps(d - c) : '';
+    const on = !audio.paused && !audio.ended;
+    plPlay.innerHTML = on ? ICO.pause : ICO.play; plPlay.setAttribute('aria-label', on ? 'Pause' : 'Lecture');
+    pl.classList.toggle('on', on);
+  }
+  let seeking = false;
+  plPlay.addEventListener('click', () => { if (!audio) return; audio.paused ? audio.play().catch(() => {}) : audio.pause(); });
+  pl.querySelectorAll('.pl-skip').forEach(b => b.addEventListener('click', () => {
+    if (!audio) return; const d = Number(b.dataset.d);
+    audio.currentTime = Math.max(0, Math.min((audio.duration || 1e9) - 1, audio.currentTime + d)); majLecteur();
+  }));
+  plSeek.addEventListener('input', () => { seeking = true; if (audio && Number.isFinite(audio.duration)) { pl.style.setProperty('--p', plSeek.value / 10 + '%'); q('.pl-cur').textContent = temps(plSeek.value / 1000 * audio.duration); } });
+  plSeek.addEventListener('change', () => { seeking = false; if (audio && Number.isFinite(audio.duration)) audio.currentTime = plSeek.value / 1000 * audio.duration; });
+  const VITESSES = [1, 1.25, 1.5, 2];
+  plSpeed.addEventListener('click', () => {
+    if (!audio) return; const v = VITESSES[(VITESSES.indexOf(audio.playbackRate) + 1) % VITESSES.length];
+    audio.playbackRate = v; plSpeed.textContent = String(v).replace('.', ',') + '×';
+  });
+  q('.pl-t').addEventListener('click', () => { if (openId !== 'eps') ouvrirEpisodes(audioEp && audioEp.id); });
   function ecouter(x) {
     if (audio) { audio.pause(); audio.remove(); }
-    audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = x.a; audioEp = x;
-    audio.addEventListener('play', () => { if (playing) pause(); majEcoute(); });
-    audio.addEventListener('pause', majEcoute);
-    audio.addEventListener('ended', () => { majEcoute(); placerAudio(); });
-    (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(x.id)}"] .epi-audio`) : gridSlot).appendChild(audio);
-    placerAudio();
-    audio.play().catch(() => {}); // le lecteur reste affiché si le navigateur refuse la lecture automatique
+    audio = document.createElement('audio'); audio.preload = 'none'; audio.src = x.a; audioEp = x;
+    audio.playbackRate = 1; plSpeed.textContent = '1×';
+    const cov = q('.pl-cov'); cov.hidden = !x.img; if (x.img) { cov.src = x.img; cov.referrerPolicy = 'no-referrer'; }
+    q('.pl-k').textContent = (x.n ? 'Ép. ' + x.n + ' · ' : '') + 'Soluble(s)' + (x.dur ? ' · ' + x.dur : '');
+    q('.pl-t').textContent = x.t; q('.pl-rest').textContent = x.dur ? '-' + x.dur : '';
+    audio.addEventListener('play', () => { if (playing) pause(); majEcoute(); majLecteur(); });
+    audio.addEventListener('pause', () => { majEcoute(); majLecteur(); });
+    ['timeupdate', 'loadedmetadata', 'durationchange', 'seeked'].forEach(ev => audio.addEventListener(ev, majLecteur));
+    audio.addEventListener('waiting', () => pl.classList.add('wait'));
+    ['playing', 'canplay', 'pause'].forEach(ev => audio.addEventListener(ev, () => pl.classList.remove('wait')));
+    audio.addEventListener('ended', () => { majEcoute(); majLecteur(); placerAudio(); });
+    pl.appendChild(audio);
+    (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(x.id)}"] .epi-audio`) : gridSlot).appendChild(pl);
+    placerAudio(); majLecteur();
+    if ('mediaSession' in navigator) { // écran verrouillé et casque : titre, pochette, boutons
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({title: x.t, artist: x.g || 'Soluble(s)', album: 'Soluble(s), le podcast des solutions',
+          artwork: x.img ? [{src: x.img, sizes: '1500x1500'}] : []});
+        navigator.mediaSession.setActionHandler('seekbackward', () => pl.querySelector('[data-d="-15"]').click());
+        navigator.mediaSession.setActionHandler('seekforward', () => pl.querySelector('[data-d="30"]').click());
+      } catch (_) {}
+    }
+    pl.classList.add('wait');
+    audio.play().catch(() => pl.classList.remove('wait')); // si le navigateur refuse, le grand bouton reste là
   }
   function majEcoute() {
     const on = audio && !audio.ended && !(scale === 'po' && !openId); // sur l'onglet Podcast, le lecteur est déjà en tête de la grille
