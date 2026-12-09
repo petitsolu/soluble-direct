@@ -1,0 +1,27 @@
+/* Version texte de la carte : même charte, lecture longue, aucune animation */
+@font-face{font-family:"Archivo Black";src:url(fonts/archivo-black.woff2) format("woff2");font-display:swap}
+@font-face{font-family:Archivo;src:url(fonts/archivo-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Archivo;src:url(fonts/archivo-600.woff2) format("woff2");font-weight:600;font-display:swap}
+:root{color-scheme:dark;--ink:#fff;--mute:#a8a8a8;--line:#2c2c2c;--go:#C1FF72;--no:#ED1D50}
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:var(--ink);font:17px/1.55 Archivo,system-ui,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:28px 18px 64px;border-top:3px solid #fff}
+a{color:var(--go);text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--go);outline-offset:3px}
+h1,h2,h3{font-family:"Archivo Black",sans-serif;text-transform:uppercase;line-height:1.1;letter-spacing:.01em}
+h1{font-size:clamp(30px,7vw,48px);margin:18px 0 12px}
+h1 em{font-style:normal;color:var(--go)}
+h2{font-size:26px;margin:56px 0 8px;padding-top:14px;border-top:3px solid #fff}
+h3{font-size:17px;margin:32px 0 10px;color:var(--mute)}
+.lead{font-size:19px}
+.meta,.ctx,.src{color:var(--mute)}
+nav ul,.sig{list-style:none;padding:0;margin:0}
+nav li{display:inline}
+nav li:not(:last-child)::after{content:" · ";color:var(--mute)}
+.sig li{border-top:1px solid var(--line);padding:14px 0}
+.tag{font-weight:600;font-size:14px;text-transform:uppercase;letter-spacing:.04em;margin:0}
+.go{color:var(--go)}.no{color:var(--no)}.info{color:#fff}
+.big{font-family:"Archivo Black",sans-serif;font-size:30px;line-height:1.1;margin:6px 0 4px}
+.sig p{margin:2px 0}
+.src{font-size:14px}
+footer{margin-top:56px;padding-top:14px;border-top:3px solid #fff;color:var(--mute);font-size:15px}

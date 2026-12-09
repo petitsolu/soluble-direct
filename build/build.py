@@ -1,0 +1,1533 @@
+#!/usr/bin/env python3
+"""Fabrique site/data.json à partir des données publiques.
+
+Lancé toutes les 15 minutes par GitHub Actions. Bibliothèque standard
+uniquement (aucune dépendance à installer). Aucune clé, aucun secret.
+
+Sources :
+  - RTE éCO2mix national et régional, temps réel (ODRÉ, Licence Ouverte 2.0)
+  - RTE part des EnR et intensité CO2, temps réel (ODRÉ, Licence Ouverte 2.0)
+  - Registre national des installations de production (ODRÉ, Licence Ouverte 2.0)
+  - Our World in Data énergie (Ember) et CO2 (Global Carbon Project), CC BY 4.0
+"""
+import csv, collections, datetime as dt, gzip, io, json, math, os, statistics, sys, urllib.parse, urllib.request, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SITE = os.path.join(HERE, '..', 'site')
+CACHE = os.path.join(HERE, 'cache')
+ODRE = 'https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/'
+OWID_E = 'https://raw.githubusercontent.com/owid/energy-data/master/owid-energy-data.csv'
+OWID_C = 'https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv'
+MAX_BYTES = 40_000_000          # garde-fou : on refuse une réponse anormalement grosse
+UA = 'csoluble-direct/1.0 (+https://csoluble.media)'
+KINDS = {'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
+THEMES = {'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
+POLS = {'go', 'no', 'info'}
+
+# ---------------------------------------------------------------- réseau
+DEAD = set()  # hôtes injoignables pendant ce passage : on n'insiste pas, on passe à la source suivante
+def get(url, timeout=60, cap=MAX_BYTES):
+    assert url.startswith('https://'), url
+    host = urllib.parse.urlparse(url).hostname
+    if host in DEAD:
+        raise ConnectionError(f'{host} injoignable')
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    err = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = r.read(cap + 1)
+                if len(data) > cap:
+                    raise ValueError('réponse trop volumineuse')
+                return data
+        except urllib.error.HTTPError as e:
+            err = e
+            if e.code in (400, 401, 403, 404): break
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            err = e
+            msg = str(e)
+            if 'Tunnel connection failed' in msg or 'Name or service not known' in msg or 'nodename nor servname' in msg:
+                DEAD.add(host); break  # hôte bloqué ou inexistant : inutile d'insister
+            import time; time.sleep(3 * (attempt + 1))  # coupure passagère : on patiente puis on réessaie
+        except Exception as e:
+            err = e
+    raise err
+
+def odre(ds, where, select=None):
+    q = {'where': where}
+    if select: q['select'] = select
+    return json.loads(get(ODRE + ds + '/exports/json?' + urllib.parse.urlencode(q)))
+
+def cached(name, max_age_h, fn):
+    """Les données lentes (annuelles, trimestrielles) ne sont retéléchargées qu'une fois par semaine."""
+    os.makedirs(CACHE, exist_ok=True)
+    p = os.path.join(CACHE, name)
+    now = dt.datetime.now().timestamp()
+    # l'heure de récolte est écrite DANS le fichier : une copie (git, cache GitHub) change la date du fichier, pas ce champ
+    try:
+        box = json.load(open(p, encoding='utf-8'))
+        if isinstance(box, dict) and set(box) == {'_t', 'v'} and now - box['_t'] < max_age_h * 3600:
+            return box['v']
+    except (OSError, ValueError):
+        pass
+    val = fn()
+    if not val:  # un résultat vide n'est jamais mis en cache : on réessaiera au prochain passage
+        raise ValueError(f'{name} : aucune donnée reçue')
+    tmp = p + '.tmp'
+    json.dump({'_t': now, 'v': val}, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False)
+    os.replace(tmp, p)
+    return val
+
+# ---------------------------------------------------------------- mise en forme
+PARIS = dt.timezone(dt.timedelta(hours=1))  # heure d'hiver ; voir to_paris()
+def to_paris(iso):
+    t = dt.datetime.fromisoformat(iso)
+    # heure d'été du dernier dimanche de mars au dernier dimanche d'octobre
+    y = t.year
+    def last_sunday(m):
+        d = dt.datetime(y, m, 31 if m in (3, 10) else 30, tzinfo=dt.timezone.utc)
+        return d - dt.timedelta(days=(d.weekday() + 1) % 7)
+    off = 2 if last_sunday(3).replace(hour=1) <= t < last_sunday(10).replace(hour=1) else 1
+    return t.astimezone(dt.timezone(dt.timedelta(hours=off)))
+def hh(iso):
+    t = to_paris(iso); return f"{t.hour}h{t.minute:02d}" if t.minute else f"{t.hour}h"
+MOIS_LONG = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre']
+MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.']
+def dfr(d):
+    y, m, j = map(int, d[:10].split('-')); return f"{'1er' if j == 1 else j} {MOIS[m-1]} {y}"
+def jour(iso):
+    t = to_paris(iso); return f"{t.day} {MOIS[t.month-1]}"
+def fr(n, d=0):
+    return f"{n:,.{d}f}".replace(',', ' ').replace('.', ',')
+def num(v):
+    try:
+        x = float(v); return x if math.isfinite(x) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+def coupe(t, n):
+    """Raccourcit au dernier mot entier, avec des points de suspension."""
+    return t if len(t) <= n else t[:n - 1].rsplit(' ', 1)[0].rstrip(' ,;:') + '…'
+
+EV = []
+def add(s, k, place, big, text, ctx, src, when, xy=None, hl=None, th='energie', pol=None, u=None):
+    assert k in KINDS and th in THEMES and s in ('fr', 'eu', 'mo', 'po')
+    pol = pol or ('no' if k == 'ecart' else 'go')
+    assert pol in POLS
+    import hashlib
+    big, text, ctx = str(big), str(text), str(ctx)
+    if not src or not when:  # pas de source ou pas de date : pas de signal
+        print('signal écarté (source ou date manquante) :', place, file=sys.stderr); return
+    if len(big) > 14:  # un chiffre coupé serait faux : on n'affiche pas le signal
+        print('signal écarté (chiffre trop long) :', big, place, file=sys.stderr); return
+    if big.endswith('%'):
+        try:
+            v = float(big.rstrip(' %').replace('−', '-').replace('+', '').replace(' ', '').replace(',', '.'))
+            if not big.startswith(('+', '−', '-')) and not 0 <= v <= 1000: raise ValueError  # un débit peut dépasser 100 % de la normale
+        except ValueError:
+            print('signal écarté (pourcentage invraisemblable) :', big, place, file=sys.stderr); return
+    text, ctx = coupe(text, 160), coupe(ctx, 200)
+    eid = hashlib.sha1(f"{s}|{place}|{text}|{when}".encode()).hexdigest()[:8]
+    if any(e['id'] == eid for e in EV[-50:]): return  # doublon exact
+    EV.append({'id': eid, 'th': th, 'pol': pol, 's': s, 'k': k, 'p': place[:80], 'b': big[:14], 't': text[:160], 'c': ctx[:200],
+               'src': src[:120], 'w': when[:40], 'x': xy[0] if xy else None, 'y': xy[1] if xy else None, 'hl': hl})
+    if u and u.startswith('https://csoluble.media/'): EV[-1]['u'] = u[:300]
+
+# ---------------------------------------------------------------- FRANCE
+def france(L):
+    now = dt.datetime.now(dt.timezone.utc)
+    since = (now - dt.timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%S+00:00')
+    reg = odre('eco2mix-regional-tr', f'date_heure>="{since}" and consommation is not null')
+    by = collections.defaultdict(list)
+    for r in reg: by[r['code_insee_region']].append(r)
+    SRC = 'RTE éCO2mix régional, temps réel'
+    for code, rows in by.items():
+        if code not in L['reg']: continue
+        rows.sort(key=lambda r: r['date_heure'])
+        xy, hl, last = L['reg'][code], 'R' + code, rows[-1]
+        name = last['libelle_region']
+        r = max(rows, key=lambda r: num(r['tco_solaire']))
+        if num(r['tco_solaire']) >= 4:
+            add('fr', 'solaire', name, f"{fr(num(r['tco_solaire']))} %",
+                f"À {hh(r['date_heure'])}, le soleil couvrait {fr(num(r['tco_solaire']))} % de la consommation de la région.",
+                f"{fr(num(r['solaire']))} MW à ce moment-là. La nuit, zéro.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+        r = max(rows, key=lambda r: num(r['tco_eolien']))
+        if num(r['tco_eolien']) >= 4:
+            add('fr', 'eolien', name, f"{fr(num(r['tco_eolien']))} %",
+                f"Pic du vent sur 24 h, à {hh(r['date_heure'])} : {fr(num(r['tco_eolien']))} % des besoins de la région.",
+                f"{fr(num(r['eolien']))} MW. Au plus calme : {fr(min(num(x['eolien']) for x in rows))} MW.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+        if num(last['tco_hydraulique']) >= 10:
+            add('fr', 'eau', name, f"{fr(num(last['tco_hydraulique']))} %",
+                f"Barrages et rivières couvrent {fr(num(last['tco_hydraulique']))} % de la consommation régionale en ce moment.",
+                f"{fr(num(last['hydraulique']))} MW d'hydraulique.", SRC, f"{jour(last['date_heure'])}, {hh(last['date_heure'])}", xy, hl)
+        r = max(rows, key=lambda r: num(r['destockage_batterie']))
+        if num(r['destockage_batterie']) >= 10:
+            add('fr', 'stockage', name, f"{fr(num(r['destockage_batterie']))} MW",
+                f"À {hh(r['date_heure'])}, des batteries ont rendu au réseau l'électricité stockée plus tôt.",
+                "Le stockage déplace l'électricité vers les heures où elle manque.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+        c = num(last['consommation'])
+        if c > 0:
+            imp = num(last['ech_physiques']) / c * 100
+            if imp >= 40:
+                add('fr', 'ecart', name, f"{fr(imp)} %",
+                    f"Part de l'électricité consommée dans la région qui vient d'ailleurs, en ce moment.",
+                    f"{fr(c)} MW consommés, {fr(num(last['ech_physiques']))} MW importés.", SRC, f"{jour(last['date_heure'])}, {hh(last['date_heure'])}", xy, hl)
+        r = max(rows, key=lambda r: num(r['tco_thermique']))
+        if num(r['tco_thermique']) >= 12:
+            add('fr', 'ecart', name, f"{fr(num(r['tco_thermique']))} %",
+                f"À {hh(r['date_heure'])}, les centrales fossiles couvraient cette part des besoins de la région.",
+                "Surtout du gaz : la part du mix qui émet du CO₂.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+
+    nat = sorted([r for r in odre('eco2mix-national-tr', f'date_heure>="{since}"') if r.get('consommation')], key=lambda r: r['date_heure'])
+    if nat:
+        SRC = 'RTE éCO2mix national, temps réel'
+        N = nat[-1]; co2 = [num(r['taux_co2']) for r in nat if r.get('taux_co2')]
+        add('fr', 'sobriete', 'France entière', f"{fr(num(N['taux_co2']))} g",
+            "de CO₂ par kWh produit en France, en ce moment.",
+            f"Sur 24 h : de {fr(min(co2))} à {fr(max(co2))} g.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
+        r = max(nat, key=lambda r: num(r['solaire']))
+        if num(r['solaire']) > 0:
+            add('fr', 'solaire', 'France entière', f"{fr(num(r['solaire']))} MW",
+                f"Pic solaire des dernières 24 h, à {hh(r['date_heure'])}.",
+                f"{fr(num(r['solaire'])/num(r['consommation'])*100)} % de la consommation du moment.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}")
+        if num(N['ech_physiques']) < 0:
+            add('fr', 'sobriete', 'France entière', f"{fr(-num(N['ech_physiques']))} MW",
+                "exportés vers les pays voisins en ce moment.", "La France produit plus qu'elle ne consomme.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
+        fos = (num(N['gaz']) + num(N['fioul']) + num(N['charbon'])) / num(N['consommation']) * 100
+        add('fr', 'ecart', 'France entière', f"{fr(fos)} %",
+            "de la consommation française vient encore du gaz, du fioul et du charbon.",
+            f"Gaz {fr(num(N['gaz']))} MW, fioul {fr(num(N['fioul']))} MW, charbon {fr(num(N['charbon']))} MW.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
+    enr = sorted(odre('part-enr-intensite-ges-conso-tr', f'date_heure_utc>="{since}"'), key=lambda r: r['date_heure_utc'])
+    if enr:
+        E = enr[-1]
+        add('fr', 'eau', 'France entière', f"{fr(num(E['part_enr_conso']))} %",
+            "d'énergies renouvelables dans l'électricité consommée en France.",
+            f"Entre {fr(min(num(r['part_enr_conso']) for r in enr))} et {fr(max(num(r['part_enr_conso']) for r in enr))} % sur 24 h. Le nucléaire fait l'essentiel du reste.",
+            'RTE, part des EnR, temps réel', f"{jour(E['date_heure_utc'])}, {hh(E['date_heure_utc'])}")
+
+    # installations mises en service depuis le 1er janvier (registre, mis à jour chaque trimestre)
+    year = now.year
+    inst = cached(f'registre-{year}.json', 24 * 7, lambda: odre(
+        'registre-national-installation-production-stockage-electricite-agrege',
+        f'datemiseenservice_date>="{year}-01-01" and puismaxinstallee>=500',
+        'commune,codeinseecommune,departement,region,filiere,puismaxinstallee,datemiseenservice_date,nominstallation'))
+    if len(inst) < 20 and now.month <= 4:  # début d'année : on garde l'année précédente
+        year -= 1
+        inst = cached(f'registre-{year}.json', 24 * 30, lambda: odre(
+            'registre-national-installation-production-stockage-electricite-agrege',
+            f'datemiseenservice_date>="{year}-01-01" and datemiseenservice_date<"{year+1}-01-01" and puismaxinstallee>=500',
+            'commune,codeinseecommune,departement,region,filiere,puismaxinstallee,datemiseenservice_date,nominstallation'))
+    SRC = 'Registre national des installations (Enedis, RTE)'
+    LAB = {'Solaire': ('solaire', 'Centrale solaire'), 'Eolien': ('eolien', 'Parc éolien'),
+           'Hydraulique': ('eau', 'Centrale hydraulique'), 'Bioénergies': ('bio', 'Unité bioénergie'),
+           'Stockage non hydraulique': ('stockage', 'Batteries')}
+    for fil, n in [('Eolien', 40), ('Hydraulique', 6), ('Bioénergies', 6), ('Stockage non hydraulique', 18), ('Solaire', 60)]:
+        xs = sorted([x for x in inst if x.get('filiere') == fil and x.get('codeinseecommune') in L['com']], key=lambda x: -num(x['puismaxinstallee']))
+        seen = set()
+        for x in xs:
+            if x['codeinseecommune'] in seen: continue
+            seen.add(x['codeinseecommune'])
+            if len(seen) > n: break
+            k, lab = LAB[fil]; p = num(x['puismaxinstallee']) / 1000
+            nm = x.get('nominstallation') or ''
+            add('fr', k, f"{x['commune']} ({x['departement']})", f"{fr(p, 1 if p < 10 else 0)} MW",
+                f"{lab} {'mis' if lab == 'Parc éolien' else 'mises' if lab == 'Batteries' else 'mise'} en service le {dfr(x['datemiseenservice_date'])}.",
+                f"Région {x['region']}." + (f" Nom déclaré : {nm.title()}." if nm and nm != 'Confidentiel' else ''),
+                SRC, dfr(x['datemiseenservice_date']), L['com'][x['codeinseecommune']])
+    tot = collections.Counter(); cnt = collections.Counter()
+    for x in inst:
+        if x.get('filiere') in LAB: tot[x['filiere']] += num(x['puismaxinstallee']); cnt[x['filiere']] += 1
+    last = max((x['datemiseenservice_date'] for x in inst), default=None)
+    for fil, mw in tot.items():
+        k, lab = LAB[fil]
+        add('fr', k, 'France entière', f"{fr(mw/1000)} MW",
+            {'solaire': 'de solaire raccordés', 'eolien': "d'éolien raccordés", 'eau': "d'hydraulique raccordés",
+             'bio': 'de bioénergies raccordés', 'stockage': 'de batteries raccordées'}[k] + f" en {year} (installations de plus de 500 kW).",
+            f"{cnt[fil]} installations recensées" + (f", jusqu'au {dfr(last)}." if last else '.'), SRC, str(year))
+
+# ---------------------------------------------------------------- EUROPE et MONDE
+def owid():
+    def slim(url, fields):
+        out = collections.defaultdict(dict)
+        txt = get(url, timeout=120).decode('utf-8')
+        for r in csv.DictReader(io.StringIO(txt)):
+            y = int(r['year'])
+            if y in (1990, 2015) or y >= 2022:
+                out[r['country']][str(y)] = {f: r.get(f) for f in fields}
+        return out
+    return {'en': slim(OWID_E, ['renewables_share_elec', 'solar_share_elec', 'wind_share_elec', 'hydro_share_elec', 'fossil_share_elec', 'coal_share_elec']),
+            'co': slim(OWID_C, ['co2'])}
+
+def monde(L):
+    D = cached('owid.json', 24 * 7, owid)
+    en, co = D['en'], D['co']
+    def g(d, c, y, f):
+        v = d.get(c, {}).get(str(y), {}).get(f)
+        try: return float(v)
+        except (TypeError, ValueError): return None
+    Y = max(int(y) for y, v in en.get('World', {}).items() if v.get('renewables_share_elec'))
+    S = f'Our World in Data (Ember), {Y}'
+    SC = 'Our World in Data (Global Carbon Project)'
+    YC = max(int(y) for y, v in co.get('World', {}).items() if v.get('co2'))
+    for c, P in L['pays'].items():
+        for s in ('eu', 'mo'):
+            if P['scales'] not in (s, 'both'): continue
+            r25, r15 = g(en, c, Y, 'renewables_share_elec'), g(en, c, 2015, 'renewables_share_elec')
+            if r25 is None: continue
+            so, so15 = g(en, c, Y, 'solar_share_elec'), g(en, c, 2015, 'solar_share_elec')
+            wi, hy = g(en, c, Y, 'wind_share_elec'), g(en, c, Y, 'hydro_share_elec')
+            fo, coal = g(en, c, Y, 'fossil_share_elec'), g(en, c, Y, 'coal_share_elec')
+            out = []
+            if so is not None and so15 is not None and so - so15 >= 5:
+                out.append(('solaire', f"{fr(so)} %", f"de l'électricité vient du soleil en {Y}.", f"C'était {fr(so15, 1)} % en 2015."))
+            if wi and wi >= 15:
+                out.append(('eolien', f"{fr(wi)} %", f"de l'électricité vient du vent en {Y}.", f"Toutes renouvelables : {fr(r25)} %."))
+            if hy and hy >= 40:
+                out.append(('eau', f"{fr(hy)} %", f"de l'électricité vient de l'hydraulique en {Y}.", "Une ressource qui dépend des pluies et de la neige."))
+            if r15 is not None and r25 - r15 >= 15 and not out:
+                out.append(('solaire' if (so or 0) > (wi or 0) else 'eolien', f"{fr(r25)} %", f"d'électricité renouvelable en {Y}.", f"Contre {fr(r15)} % en 2015."))
+            c1, c0 = g(co, c, YC, 'co2'), g(co, c, 1990, 'co2')
+            if s == 'eu' and c1 and c0 and c1 < c0 * 0.6:
+                out.append(('sobriete', f"−{fr((1-c1/c0)*100)} %", f"d'émissions de CO₂ entre 1990 et {YC}.", f"{fr(c0)} Mt en 1990, {fr(c1)} Mt en {YC}."))
+            gap = None
+            if coal and coal >= 25:
+                gap = ('ecart', f"{fr(coal)} %", f"de l'électricité vient encore du charbon en {Y}.", f"Fossiles au total : {fr(fo)} %.")
+            elif fo and fo >= 55:
+                gap = ('ecart', f"{fr(fo)} %", f"de l'électricité vient encore des fossiles en {Y}.", f"Renouvelables : {fr(r25)} %.")
+            elif s == 'mo' and c1 and c0 and c1 > c0 * 2.5 and c1 > 150:
+                gap = ('ecart', f"×{fr(c1/c0, 1)}", f"les émissions de CO₂ depuis 1990.", f"{fr(c0)} Mt en 1990, {fr(c1)} Mt en {YC}.")
+            out = out[:2] + ([gap] if gap else [])
+            for k, big, t, ctx in out:
+                co2 = 'CO₂' in t
+                add(s, k, P['fr'], big, t, ctx, SC if co2 else S, f'1990-{YC}' if co2 else str(Y), P[s], P[s + '_id'])
+    w = lambda f, y: g(en, 'World', y, f)
+    add('mo', 'solaire', 'Monde', f"{fr(w('solar_share_elec', Y), 1)} %", f"de l'électricité mondiale vient du soleil en {Y}.",
+        f"{fr(w('solar_share_elec', 2015), 1)} % en 2015.", S, str(Y))
+    add('mo', 'eolien', 'Monde', f"{fr(w('renewables_share_elec', Y))} %", f"d'électricité renouvelable dans le monde en {Y}.",
+        f"Contre {fr(w('renewables_share_elec', 2015))} % en 2015.", S, str(Y))
+    add('mo', 'ecart', 'Monde', f"{fr(w('fossil_share_elec', Y))} %", f"de l'électricité mondiale reste fossile en {Y}.",
+        f"Dont {fr(w('coal_share_elec', Y))} % de charbon.", S, str(Y))
+    add('mo', 'ecart', 'Monde', f"{fr(g(co, 'World', YC, 'co2')/1000, 1)} Gt", f"de CO₂ émises par les activités humaines en {YC}.",
+        f"{fr(g(co, 'World', 2015, 'co2')/1000, 1)} Gt en 2015.", SC, str(YC))
+    u = 'European Union (27)'
+    add('eu', 'eolien', 'Union européenne', f"{fr(g(en, u, Y, 'renewables_share_elec'))} %", f"d'électricité renouvelable dans l'UE en {Y}.",
+        f"Contre {fr(g(en, u, 2015, 'renewables_share_elec'))} % en 2015.", S, str(Y))
+    add('eu', 'sobriete', 'Union européenne', f"−{fr((1-g(co, u, YC, 'co2')/g(co, u, 1990, 'co2'))*100)} %", f"d'émissions de CO₂ dans l'UE entre 1990 et {YC}.",
+        "Objectif européen : −55 % de gaz à effet de serre nets en 2030.", SC, f'1990-{YC}')
+    add('eu', 'ecart', 'Union européenne', f"{fr(g(en, u, Y, 'fossil_share_elec'))} %", f"de l'électricité de l'UE reste fossile en {Y}.",
+        f"Dont {fr(g(en, u, Y, 'coal_share_elec'))} % de charbon.", S, str(Y))
+
+
+# ---------------------------------------------------------------- projection France (identique à d3 geoConicConformal du fond de carte)
+def proj_fr(L, lon, lat):
+    P = L['proj']
+    y0, y1 = (math.radians(v) for v in P['par'])
+    tany = lambda y: math.tan((math.pi / 2 + y) / 2)
+    n = math.log(math.cos(y0) / math.cos(y1)) / math.log(tany(y1) / tany(y0))
+    f = math.cos(y0) * tany(y0) ** n / n
+    x, y = math.radians(lon + P['rot'][0]), math.radians(lat)
+    r = f / tany(y) ** n
+    X, Y = r * math.sin(n * x), f - r * math.cos(n * x)
+    return [round(X * P['k'] + P['t'][0], 1), round(P['t'][1] - Y * P['k'], 1)]
+
+def in_fr(xy):
+    return xy and 0 <= xy[0] <= 600 and 0 <= xy[1] <= 600
+
+# ---------------------------------------------------------------- EAU : débit des rivières comparé à la normale du moment
+HUBEAU = 'https://hubeau.eaufrance.fr/api/v2/hydrometrie/'
+RIVIERES = [  # (cours d'eau, mot du nom de station) ; la première station qui répond est retenue
+    ('Seine', 'Paris'), ('Loire', 'Orléans'), ('Loire', 'Saumur'), ('Rhône', 'Beaucaire'), ('Rhône', 'Lyon'),
+    ('Garonne', 'Tonneins'), ('Garonne', 'Toulouse'), ('Dordogne', 'Bergerac'), ('Lot', 'Cahors'), ('Tarn', 'Albi'),
+    ('Allier', 'Vichy'), ('Marne', 'Gournay'), ('Oise', 'Creil'), ('Meuse', 'Chooz'), ('Moselle', 'Toul'),
+    ('Saône', 'Mâcon'), ('Doubs', 'Besançon'), ('Isère', 'Grenoble'), ('Durance', 'Cadarache'), ('Var', 'Malaussène'),
+    ('Hérault', 'Agde'), ('Aude', 'Carcassonne'), ('Adour', 'Dax'), ('Vienne', 'Châtellerault'), ('Charente', 'Chaniers'),
+    ('Vilaine', 'Rennes'), ('Orne', 'Caen'), ('Somme', 'Abbeville'), ('Ill', 'Strasbourg'), ('Gave de Pau', 'Orthez'),
+    ('Ariège', 'Foix'), ('Cher', 'Tours'), ('Huveaune', 'Aubagne'), ('Ardèche', 'Vallon'), ('Gardon', 'Russan'),
+]
+def hubeau(path, **q):
+    return json.loads(get(HUBEAU + path + '?' + urllib.parse.urlencode(q), timeout=60))
+
+def stations():
+    out = []
+    for riv, ville in RIVIERES:
+        try:
+            d = hubeau('referentiel/stations', libelle_station=ville, en_service='true', format='json', size=20)
+        except Exception:
+            continue
+        for st in d.get('data', []):
+            if riv.lower() not in (st.get('libelle_cours_eau') or '').lower(): continue
+            if (st.get('date_ouverture_station') or '9999') > '2010': continue
+            out.append({'code': st['code_station'], 'nom': st['libelle_station'], 'riv': riv,
+                        'lon': st['longitude_station'], 'lat': st['latitude_station']})
+            break
+    return out
+
+def normales(sts):
+    """Médiane des débits moyens journaliers sur 2014-2025, jour de l'année par jour de l'année."""
+    out = {}
+    for st in sts:
+        try:
+            d = hubeau('obs_elab', code_entite=st['code'], grandeur_hydro_elab='QmnJ',
+                       date_debut_obs_elab='2014-01-01', date_fin_obs_elab='2025-12-31', size=20000)
+        except Exception:
+            continue
+        by = collections.defaultdict(list)
+        for o in d.get('data', []):
+            v = o.get('resultat_obs_elab')
+            if v is None: continue
+            doy = dt.date.fromisoformat(o['date_obs_elab'][:10]).timetuple().tm_yday
+            by[doy].append(v)
+        if len(by) > 300: out[st['code']] = {str(k): v for k, v in by.items()}
+    return out
+
+def eau(L):
+    sts = cached('stations.json', 24 * 30, stations)
+    norm = cached('normales.json', 24 * 30, lambda: normales(sts))
+    today = dt.datetime.now(dt.timezone.utc)
+    doy = today.timetuple().tm_yday
+    SRC = "Hub'Eau, hydrométrie (Vigicrues, DREAL)"
+    for st in sts:
+        N = norm.get(st['code'])
+        if not N: continue
+        win = [v for d in range(doy - 10, doy + 11) for v in N.get(str((d - 1) % 366 + 1), [])]
+        if len(win) < 60: continue
+        win.sort(); med = win[len(win) // 2]
+        try:
+            d = hubeau('observations_tr', code_entite=st['code'], grandeur_hydro='Q', size=500,
+                       date_debut_obs=(today - dt.timedelta(hours=8)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        except Exception:
+            continue
+        obs = max(d.get('data') or [{}], key=lambda o: o.get('date_obs', ''), default=None)
+        if not obs or obs.get('resultat_obs') is None: continue
+        if not obs or med <= 0: continue
+        q, ratio = obs['resultat_obs'], obs['resultat_obs'] / med
+        when = to_paris(obs['date_obs'].replace('Z', '+00:00'))
+        if (today - when).total_seconds() > 6 * 3600: continue
+        xy = proj_fr(L, st['lon'], st['lat'])
+        if not in_fr(xy): continue
+        m3 = q / 1000
+        lab = st['nom'].split(' à ')[0]
+        lab = lab[0].lower() + lab[1:]
+        place = st['nom'].split(' - ')[0].split(' [')[0]
+        if ratio < 0.5:
+            pol, txt = 'no', f"de son débit habituel pour la saison : {lab} est en basses eaux."
+        elif ratio > 2.5:
+            pol, txt = 'info', f"de son débit habituel pour la saison : {lab} est en hautes eaux."
+        else:
+            pol, txt = 'info', "de son débit habituel pour la saison."
+        add('fr', 'riviere', place, f"{fr(ratio * 100)} %", txt,
+            f"{fr(m3, 1 if m3 < 10 else 0)} m³/s en ce moment, contre {fr(med / 1000, 1 if med < 10000 else 0)} m³/s en médiane 2014-2025 à cette période.",
+            SRC, f"{when.day} {MOIS[when.month-1]}, {when.hour}h{when.minute:02d}", xy, th='eau', pol=pol)
+
+# ---------------------------------------------------------------- LOGEMENT : diagnostics de performance énergétique (ADEME)
+DPE = 'https://data.ademe.fr/data-fair/api/v1/datasets/meg-83tjwtg8dyz4vv7h1dqe/values_agg?'
+def logement(L):
+    end = dt.date.today() - dt.timedelta(days=1)
+    start = end - dt.timedelta(days=29)
+    qs = f"date_etablissement_dpe:[{start} TO {end}]"
+    SRC = 'ADEME, DPE logements existants'
+    WHEN = f"{start.day} {MOIS[start.month-1]} – {end.day} {MOIS[end.month-1]} {end.year}"
+    CAVEAT = "Les DPE sont surtout faits lors d'une vente ou d'une location : un échantillon, pas tout le parc."
+    nat = json.loads(get(DPE + urllib.parse.urlencode({'field': 'etiquette_dpe', 'qs': qs, 'agg_size': 10})))
+    tot = sum(a['total'] for a in nat['aggs']) or 1
+    c = {a['value']: a['total'] for a in nat['aggs']}
+    ab, fg = (c.get('A', 0) + c.get('B', 0)) / tot * 100, (c.get('F', 0) + c.get('G', 0)) / tot * 100
+    ab_nat = ab
+    add('fr', 'logement', 'France entière', f"{fr(ab, 1)} %", "des logements diagnostiqués en 30 jours sont classés A ou B.",
+        f"{fr(tot)} DPE établis. {CAVEAT}", SRC, WHEN, th='logement', pol='info')
+    add('fr', 'logement', 'France entière', f"{fr(fg, 1)} %", "des logements diagnostiqués en 30 jours sont des passoires (F ou G).",
+        f"{fr(c.get('G', 0))} classés G, la pire étiquette. {CAVEAT}", SRC, WHEN, th='logement', pol='no')
+    dep = json.loads(get(DPE + urllib.parse.urlencode({'field': 'code_departement_ban;etiquette_dpe', 'qs': qs, 'agg_size': '110;8'})))
+    rows = []
+    for a in dep['aggs']:
+        code = a['value']
+        if code not in L['dep'] or a['total'] < 300: continue
+        cc = {b['value']: b['total'] for b in a.get('aggs', [])}
+        rows.append((code, a['total'], (cc.get('A', 0) + cc.get('B', 0)) / a['total'] * 100, (cc.get('F', 0) + cc.get('G', 0)) / a['total'] * 100))
+    for code, n, ab, fg in sorted(rows, key=lambda r: -r[2])[:8]:
+        D = L['dep'][code]
+        add('fr', 'logement', D['n'], f"{fr(ab, 1)} %", "des logements diagnostiqués ce mois-ci sont classés A ou B.",
+            f"Sur {fr(n)} DPE ; moyenne nationale {fr(ab_nat, 1)} %. {CAVEAT}", SRC, WHEN, D['xy'], th='logement', pol='go')
+    for code, n, ab, fg in sorted(rows, key=lambda r: -r[3])[:8]:
+        D = L['dep'][code]
+        add('fr', 'logement', D['n'], f"{fr(fg, 1)} %", "des logements diagnostiqués ce mois-ci sont des passoires (F ou G).",
+            f"Sur {fr(n)} DPE. {CAVEAT}", SRC, WHEN, D['xy'], th='logement', pol='no')
+
+# ---------------------------------------------------------------- VIVANT : observations naturalistes (GBIF)
+GBIF = 'https://api.gbif.org/v1/occurrence/search?'
+MENACE = {'EX', 'EW', 'CR', 'EN', 'VU', 'NT', 'DD'}  # menacées, quasi menacées ou mal connues : jamais affichées
+def vivant(L):
+    end = dt.date.today(); start = end - dt.timedelta(days=7)
+    seen, n = set(), 0
+    for lic in ('CC0_1_0', 'CC_BY_4_0'):  # on écarte les licences « non commerciales »
+        q = {'country': 'FR', 'hasCoordinate': 'true', 'hasGeospatialIssue': 'false', 'basisOfRecord': 'HUMAN_OBSERVATION',
+             'eventDate': f'{start},{end}', 'license': lic, 'limit': 300, 'occurrenceStatus': 'PRESENT'}
+        d = json.loads(get(GBIF + urllib.parse.urlencode(q)))
+        for o in d.get('results', []):
+            if o.get('iucnRedListCategory') in MENACE: continue
+            if (o.get('coordinateUncertaintyInMeters') or 0) > 10000: continue
+            name = o.get('vernacularName') or o.get('species')
+            if not name or name in seen or o.get('taxonRank') not in ('SPECIES', 'SUBSPECIES'): continue
+            # position volontairement floutée : arrondie à 0,1° (environ 10 km), et à 0,5° (environ 50 km)
+            # pour les groupes souvent visés par le braconnage ou le dérangement (oiseaux, reptiles, amphibiens, orchidées)
+            pas = 0.5 if (o.get('class') in ('Aves', 'Reptilia', 'Amphibia') or o.get('family') == 'Orchidaceae') else 0.1
+            lon, lat = round(o['decimalLongitude'] / pas) * pas, round(o['decimalLatitude'] / pas) * pas
+            xy = proj_fr(L, lon, lat)
+            if not in_fr(xy): continue
+            seen.add(name); n += 1
+            day = (o.get('eventDate') or '')[:10]
+            where = o.get('stateProvince') or 'France'
+            add('fr', 'espece', where, (o.get('class') or 'Espèce')[:14], f"{name} observé{'' } le {dfr(day) if len(day) == 10 else 'cette semaine'}.",
+                f"{o.get('species') or ''}. Observation de {o.get('datasetName') or 'science participative'}, position floutée à {'50' if pas == 0.5 else '10'} km.",
+                f"GBIF.org, licence {lic.replace('_', ' ').replace(' 4 0', ' 4.0').replace(' 1 0', ' 1.0')}", day or 'cette semaine', xy, th='vivant', pol='info')
+            if n >= 60: return
+
+# ---------------------------------------------------------------- MOBILITÉ : CO2 du train face à l'avion et à la voiture (SNCF)
+SNCF_CO2 = 'https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/emission-co2-perimetre-complet/exports/json'
+def mobilite(L):
+    rows = cached('sncf-co2.json', 24 * 30, lambda: json.loads(get(SNCF_CO2)))
+    if rows and not os.environ.get('QUIET'):
+        print('SNCF champs :', sorted(rows[0].keys()), file=sys.stderr)
+    def pick(r, *keys):
+        for k in r:
+            if all(w in k.lower() for w in keys): return r[k]
+    for r in rows:
+        o, d = pick(r, 'origine'), pick(r, 'destination')
+        tr, av, vo = num(pick(r, 'train')), num(pick(r, 'avion')), num(pick(r, 'voiture'))
+        if not (o and d and tr > 0): continue
+        city = str(d).split(' ')[0].lower()
+        code = L['nom'].get(city)
+        if not code: continue
+        best = max(av, vo)
+        if best <= tr: continue
+        add('fr', 'train', f"{o} → {d}", f"÷{fr(best / tr)}",
+            f"d'émissions en prenant le train plutôt que {'l avion' if av >= vo else 'la voiture'}.".replace("l avion", "l'avion"),
+            f"{fr(tr, 1)} kg CO₂e par voyageur en train" + (f", {fr(av)} en avion" if av else '') + (f", {fr(vo)} en voiture" if vo else '') + ". Fabrication et maintenance comprises.",
+            'SNCF Voyageurs, émissions CO2e (périmètre complet)', 'estimation SNCF', L['com'][code], th='mobilite', pol='go')
+
+# ================================================================ v4 : nouvelles sources (8 déc. 2026)
+
+# ---------------------------------------------------------------- ÉNERGIE : biométhane injecté dans le réseau de gaz (ODRÉ)
+def biomethane(L):
+    rows = cached('biomethane.json', 24 * 7, lambda: odre('points-dinjection-de-biomethane-en-france', 'site_ouvert="True"'))
+    SRC = "Points d'injection de biométhane (GRDF, GRTgaz, Teréga, via ODRÉ)"
+    today = dt.date.today()
+    recent = [r for r in rows if r.get('date_de_mes') and (today - dt.date.fromisoformat(r['date_de_mes'][:10])).days <= 365]
+    cap = sum(num(r.get('capacite_de_production_gwh_an')) for r in rows)
+    add('fr', 'bio', 'France entière', f"{fr(len(rows))}",
+        "méthaniseurs injectent du gaz renouvelable dans le réseau.",
+        f"Capacité cumulée : {fr(cap / 1000, 1)} TWh par an. {fr(len(recent))} sites raccordés ces 12 derniers mois.",
+        SRC, 'état actuel')
+    for r in sorted(recent, key=lambda r: -num(r.get('capacite_de_production_gwh_an')))[:30]:
+        c = r.get('coordonnees') or {}
+        if 'lon' not in c: continue
+        xy = proj_fr(L, c['lon'], c['lat'])
+        if not in_fr(xy): continue
+        add('fr', 'bio', f"{r.get('commune')} ({r.get('departement')})", f"{fr(num(r.get('capacite_de_production_gwh_an')), 1)} GWh",
+            f"par an : nouveau méthaniseur raccordé au réseau de gaz le {dfr(r['date_de_mes'])}.",
+            f"Procédé : {(r.get('procede') or 'méthanisation').lower()}. Réseau {(r.get('type_de_reseau') or '').lower()} ({r.get('grx_demandeur') or 'gestionnaire non précisé'}).",
+            SRC, dfr(r['date_de_mes']), xy)
+
+# ---------------------------------------------------------------- EAU : niveau des nappes, comparé aux mêmes semaines depuis 2014 (Hub'Eau)
+NAPPES = 'https://hubeau.eaufrance.fr/api/v1/niveaux_nappes/'
+def piezos():
+    out, today = [], dt.date.today()
+    for dep in [f"{i:02d}" for i in range(1, 96) if i != 20] + ['2A', '2B']:
+        try:
+            d = json.loads(get(NAPPES + 'stations?' + urllib.parse.urlencode({'code_departement': dep, 'size': 200, 'format': 'json'}), timeout=60))
+        except Exception:
+            continue
+        best = None
+        for s in d.get('data', []):
+            if (s.get('date_debut_mesure') or '9999') > '2005-01-01': continue
+            if (s.get('date_fin_mesure') or '') < str(today - dt.timedelta(days=10)): continue
+            if s.get('x') is None or s.get('y') is None: continue
+            if not best or (s.get('nb_mesures_piezo') or 0) > (best.get('nb_mesures_piezo') or 0): best = s
+        if best:
+            out.append({'code': best['code_bss'], 'commune': best.get('nom_commune'), 'dep': best.get('nom_departement'),
+                        'lon': best['x'], 'lat': best['y']})
+    return out
+
+def piezo_normales(sts):
+    out = {}
+    for st in sts:
+        try:
+            d = json.loads(get(NAPPES + 'chroniques?' + urllib.parse.urlencode({'code_bss': st['code'], 'date_debut_mesure': '2014-01-01',
+                                                                                  'date_fin_mesure': '2025-12-31', 'size': 20000}), timeout=90))
+        except Exception:
+            continue
+        by = collections.defaultdict(list)
+        for o in d.get('data', []):
+            v = o.get('niveau_nappe_eau')
+            if v is None or not o.get('date_mesure'): continue
+            by[str(dt.date.fromisoformat(o['date_mesure'][:10]).timetuple().tm_yday)].append(v)
+        if len(by) > 300: out[st['code']] = by
+    return out
+
+def nappes(L):
+    sts = cached('piezos.json', 24 * 30, piezos)
+    norm = cached('piezo-normales.json', 24 * 30, lambda: piezo_normales(sts))
+    today = dt.date.today(); doy = today.timetuple().tm_yday
+    SRC = "Hub'Eau, niveau des nappes (ADES, BRGM)"
+    bas = 0; vus = 0
+    recents = collections.defaultdict(list)
+    codes = [st['code'] for st in sts if st['code'] in norm]
+    for i in range(0, len(codes), 20):
+        try:
+            d = json.loads(get(NAPPES + 'chroniques_tr?' + urllib.parse.urlencode({'code_bss': ','.join(codes[i:i + 20]), 'size': 5000,
+                'date_debut_mesure': str(today - dt.timedelta(days=3))}), timeout=60))
+        except Exception:
+            continue
+        for o in d.get('data', []): recents[o.get('code_bss')].append(o)
+    for st in sts:
+        N = norm.get(st['code'])
+        if not N: continue
+        win = [v for d in range(doy - 10, doy + 11) for v in N.get(str((d - 1) % 366 + 1), [])]
+        if len(win) < 60: continue
+        d = {'data': recents.get(st['code'], [])}
+        obs = [o for o in d.get('data', []) if o.get('niveau_eau_ngf') is not None]
+        if not obs: continue
+        last = max(obs, key=lambda o: o.get('date_mesure', ''))
+        v = last['niveau_eau_ngf']
+        pct = sum(1 for w in win if w < v) / len(win) * 100
+        xy = proj_fr(L, st['lon'], st['lat'])
+        if not in_fr(xy): continue
+        vus += 1
+        if pct < 10: lab, pol = 'Très bas', 'no'
+        elif pct < 30: lab, pol = 'Bas', 'no'
+        elif pct <= 70: lab, pol = 'Normal', 'info'
+        elif pct <= 90: lab, pol = 'Haut', 'info'
+        else: lab, pol = 'Très haut', 'info'
+        if pol == 'no': bas += 1
+        when = to_paris(last['date_mesure'].replace('Z', '+00:00'))
+        add('fr', 'nappe', f"{st['commune']} ({st['dep']})", lab,
+            ("niveau de la nappe : proche de la normale pour la saison." if lab == 'Normal' else
+             "niveau de la nappe : plus bas que tous les relevés faits à cette période depuis 2014." if pct == 0 else
+             "niveau de la nappe : plus haut que tous les relevés faits à cette période depuis 2014." if pct == 100 else
+             f"niveau de la nappe : plus bas que {fr(100 - pct)} % des relevés faits à cette période depuis 2014." if pct < 50 else
+             f"niveau de la nappe : plus haut que {fr(pct)} % des relevés faits à cette période depuis 2014."),
+            "Une nappe se recharge surtout en hiver : c'est le niveau des prochains mois qui dira si l'été sera tendu.",
+            SRC, f"{when.day} {MOIS[when.month-1]}", xy, th='eau', pol=pol)
+    if vus:
+        add('fr', 'nappe', 'France entière', f"{bas} / {vus}", "nappes suivies sont sous leur niveau habituel pour la saison.",
+            "Un piézomètre de référence par département, comparé aux mêmes semaines de 2014 à 2025.", SRC, 'cette semaine', th='eau',
+            pol='no' if bas > vus / 2 else 'info')
+
+# ---------------------------------------------------------------- RÉEMPLOI : lieux pour réparer, donner, revendre (ADEME)
+CIRC = 'https://data.ademe.fr/data-fair/api/v1/datasets/wvw1zecq4f4gyvonve5j0hr7/'
+def reemploi(L):
+    SRC = "ADEME, acteurs de l'économie circulaire (« Que faire de mes objets »)"
+    def agg(field, qs=None, size=20):
+        q = {'field': field, 'agg_size': size}
+        if qs: q['qs'] = qs
+        return {a['value']: a['total'] for a in json.loads(get(CIRC + 'values_agg?' + urllib.parse.urlencode(q)))['aggs']}
+    bonus = agg('propose_le_bonus_reparation').get('true', 0)
+    types = agg('type_dacteur')
+    add('fr', 'reemploi', 'France entière', fr(bonus), "réparateurs labellisés pour le bonus réparation.",
+        "Le bonus réduit directement la facture de réparation d'appareils et de vêtements.", SRC, 'annuaire à jour', th='reemploi', pol='go')
+    add('fr', 'reemploi', 'France entière', fr(types.get('ess', 0)), "structures de l'économie sociale et solidaire pour donner, réparer ou racheter.",
+        f"Ressourceries, recycleries, ateliers. Plus {fr(types.get('artisan', 0))} artisans réparateurs.", SRC, 'annuaire à jour', th='reemploi', pol='go')
+    dep = agg('_reverse_geoloc-departement.insee_dep', 'propose_le_bonus_reparation:true', 110)
+    for code, n in sorted(dep.items(), key=lambda kv: -kv[1])[:10]:
+        D = L['dep'].get(code)
+        if not D: continue
+        add('fr', 'reemploi', D['n'], fr(n), "réparateurs labellisés bonus réparation dans le département.",
+            "Annuaire public de l'ADEME, tenu à jour par les acteurs eux-mêmes.", SRC, 'annuaire à jour', D['xy'], th='reemploi', pol='go')
+
+# ---------------------------------------------------------------- EUROPE EN DIRECT : part renouvelable de l'électricité (Energy-Charts)
+EC = 'https://api.energy-charts.info/signal?country='
+ISO2 = {'Germany': 'de', 'Austria': 'at', 'Belgium': 'be', 'Bulgaria': 'bg', 'Croatia': 'hr', 'Denmark': 'dk', 'Spain': 'es', 'Estonia': 'ee',
+        'Finland': 'fi', 'Greece': 'gr', 'Hungary': 'hu', 'Ireland': 'ie', 'Italy': 'it', 'Latvia': 'lv', 'Lithuania': 'lt', 'Netherlands': 'nl',
+        'Poland': 'pl', 'Portugal': 'pt', 'Czechia': 'cz', 'Romania': 'ro', 'Slovakia': 'sk', 'Slovenia': 'si', 'Sweden': 'se', 'Norway': 'no',
+        'United Kingdom': 'uk', 'Switzerland': 'ch', 'Serbia': 'rs', 'Bosnia and Herzegovina': 'ba', 'Montenegro': 'me', 'North Macedonia': 'mk',
+        'Kosovo': 'xk', 'Moldova': 'md', 'Ukraine': 'ua', 'Cyprus': 'cy', 'Luxembourg': 'lu', 'France': 'fr'}
+def europe_live(L):
+    SRC = 'Energy-Charts (Fraunhofer ISE), part renouvelable'
+    def fetch():
+        out = {}
+        for en, code in ISO2.items():
+            try: out[en] = json.loads(get(EC + code, timeout=30))
+            except Exception: pass
+        if not out: raise ConnectionError('Energy-Charts injoignable')
+        return out
+    D = cached('energy-charts.json', 1, fetch)  # au plus une fois par heure : l'API limite les appels
+    for en, d in D.items():
+        P = L['pays'].get(en)
+        if not P or not P.get('eu') or P.get('scales') not in ('eu', 'both'): continue
+        pts = [(t, s) for t, s in zip(d.get('unix_seconds') or [], d.get('share') or []) if s is not None]
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        pts = [(t, s) for t, s in pts if now - 86400 <= t <= now]
+        if not pts: continue
+        t, s = pts[-1]
+        lo, hi = min(p[1] for p in pts), max(p[1] for p in pts)
+        when = to_paris(dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat())
+        add('eu', 'enr', P['fr'], f"{fr(s)} %", "de l'électricité vient de sources renouvelables en ce moment.",
+            f"Sur 24 h : de {fr(lo)} à {fr(hi)} %." + (' Valeur estimée.' if d.get('substitute') else ''),
+            SRC, f"{when.day} {MOIS[when.month-1]}, {when.hour}h{when.minute:02d}", P['eu'], P.get('eu_id'), pol='go' if s >= 50 else 'info')
+
+# ---------------------------------------------------------------- MONDE : CO2 dans l'atmosphère (NOAA, Mauna Loa)
+def co2_air(L):
+    txt = get('https://gml.noaa.gov/webdata/ccgg/trends/co2/co2_daily_mlo.csv').decode('utf-8', 'replace')
+    rows = []
+    for line in txt.splitlines():
+        if not line.strip() or line.startswith('#'): continue
+        p = [x.strip() for x in line.split(',')]
+        try:
+            y, m, d, ppm = int(p[0]), int(p[1]), int(p[2]), float(p[-1])
+        except (ValueError, IndexError):
+            continue
+        if 300 < ppm < 600: rows.append((dt.date(y, m, d), ppm))
+    if not rows: raise ValueError('CSV NOAA vide')
+    day, ppm = rows[-1]
+    year_ago = [v for d0, v in rows if abs((d0 - day.replace(year=day.year - 1)).days) <= 7]
+    ctx = f"Avant l'ère industrielle : environ 280 ppm."
+    if year_ago:
+        ctx = f"{'+' if ppm >= sum(year_ago)/len(year_ago) else ''}{fr(ppm - sum(year_ago) / len(year_ago), 1)} ppm en un an. " + ctx
+    add('mo', 'co2', 'Monde (Mauna Loa, Hawaï)', f"{fr(ppm, 1)} ppm", "de CO₂ dans l'air, mesuré au sommet du Mauna Loa.",
+        ctx, 'NOAA GML et Scripps (Lan, Keeling)', f"{day.day} {MOIS[day.month-1]} {day.year}", L['points']['mauna_loa'], pol='no', th='climat')
+
+# ---------------------------------------------------------------- EAU : restrictions sécheresse en vigueur (VigiEau)
+VIGIEAU = 'https://www.data.gouv.fr/api/1/datasets/r/bfba7898-aed3-40ec-aa74-abb73b92a363'
+NIVEAUX = ['vigilance', 'alerte', 'alerte_renforcee', 'crise']
+def secheresse(L):
+    g = json.loads(get(VIGIEAU, timeout=120))
+    SRC = 'VigiEau, arrêtés sécheresse en vigueur'
+    def norm(s): return str(s or '').lower().replace(' ', '_').replace('é', 'e')
+    pires = {}
+    for f in g.get('features', []):
+        p = f.get('properties') or {}
+        lvl = next((norm(v) for k, v in p.items() if 'gravit' in k.lower() or k.lower() in ('niveau', 'niveaualerte')), None)
+        dep = next((str(v) for k, v in p.items() if 'departement' in k.lower() and isinstance(v, (str, int))), None)
+        if lvl not in NIVEAUX or not dep: continue
+        dep = dep.zfill(2) if dep.isdigit() else dep
+        if NIVEAUX.index(lvl) > pires.get(dep, -1): pires[dep] = NIVEAUX.index(lvl)
+    lab = {0: 'Vigilance', 1: 'Alerte', 2: 'Alerte renforcée', 3: 'Crise'}
+    n = collections.Counter(pires.values())
+    add('fr', 'secheresse', 'France entière', f"{len(pires)}", "départements ont au moins une zone sous restriction d'eau.",
+        ', '.join(f"{v} en {lab[k].lower()}" for k, v in sorted(n.items(), reverse=True)) or "Aucune restriction en vigueur.",
+        SRC, "aujourd'hui", th='eau', pol='no' if n.get(2) or n.get(3) else 'info')
+    for dep, k in sorted(pires.items(), key=lambda kv: -kv[1]):
+        if k < 2 or dep not in L['dep']: continue
+        D = L['dep'][dep]
+        add('fr', 'secheresse', D['n'], lab[k], "niveau de restriction d'eau le plus élevé en vigueur dans le département.",
+            "Usages de l'eau limités par arrêté préfectoral : arrosage, lavage, remplissage, irrigation selon le niveau.",
+            SRC, "aujourd'hui", D['xy'], th='eau', pol='no')
+
+# ---------------------------------------------------------------- MOBILITÉ : ponctualité des TGV (SNCF, AQST)
+SNCF_REG = 'https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/regularite-mensuelle-tgv-aqst/exports/json'
+def sncf_regularite(L):
+    rows = cached('sncf-regularite.json', 24 * 7, lambda: json.loads(get(SNCF_REG, timeout=120)))
+    if not rows: raise ValueError('vide')
+    k_date = next(k for k in rows[0] if k.lower() == 'date')
+    last = max(str(r[k_date])[:7] for r in rows)
+    cur = [r for r in rows if str(r[k_date])[:7] == last]
+    prev = num(sum(num(r.get('nb_train_prevu')) - num(r.get('nb_annulation')) for r in cur))
+    late = sum(num(r.get('nb_train_retard_arrivee')) for r in cur)
+    if prev <= 0: raise ValueError('champs inattendus : ' + ','.join(sorted(rows[0].keys()))[:150])
+    y, m = map(int, last.split('-'))
+    add('fr', 'train', 'France entière', f"{fr((1 - late / prev) * 100, 1)} %", "des TGV sont arrivés à l'heure (moins de 5 minutes de retard).",
+        f"{fr(prev)} trains circulés sur {len(cur)} liaisons, {fr(sum(num(r.get('nb_annulation')) for r in cur))} annulés.",
+        'SNCF Voyageurs et AQST, régularité mensuelle TGV', f"{MOIS[m-1]} {y}", th='mobilite', pol='info')
+
+# ================================================================ v5 : sciences du climat (9 déc. 2026)
+def csv_rows(txt):
+    """Lignes d'un CSV scientifique : commentaires (#) ignorés, cellules nettoyées."""
+    return [[c.strip() for c in line.split(',')] for line in txt.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+
+# ---------------------------------------------------------------- Température de la planète, chaque jour (Copernicus C3S, Climate Pulse, ERA5)
+PULSE = 'https://sites.ecmwf.int/data/climatepulse/data/series/'
+def climate_pulse(L):
+    SRC = 'Copernicus C3S / ECMWF, Climate Pulse (ERA5)'
+    done = 0
+    for fichier, quoi, ou in [('era5_daily_series_2t_global.csv', "de l'air à la surface de la Terre", 'Monde'),
+                              ('era5_daily_series_sst_60S-60N_ocean.csv', 'de la surface des océans', 'Océans (60° S – 60° N)')]:
+        try:
+            rows = csv_rows(get(PULSE + fichier).decode('utf-8', 'replace'))
+        except Exception:
+            continue
+        head = [h.lower() for h in rows[0]]
+        data = [r for r in rows[1:] if len(r) == len(head)]
+        if not data: continue
+        col = lambda *names: next((head.index(n) for n in names if n in head), None)
+        i_val, i_pi, i_91 = col('2t', 'sst'), col('ano_pi', 'ano_1850-1900'), col('ano_91-20')
+        last = data[-1]
+        try:
+            day = dt.date.fromisoformat(last[0][:10])
+            val = float(last[i_val]) if i_val is not None else None
+        except (ValueError, TypeError):
+            continue
+        if i_pi is not None:
+            ano, ref = float(last[i_pi]), "l'ère préindustrielle (1850-1900)"
+        elif i_91 is not None:
+            ano, ref = float(last[i_91]), 'la moyenne 1991-2020'
+        else:
+            continue
+        signe = '+' if ano >= 0 else '−'
+        ctx = (f"Température moyenne {quoi} ce jour-là : {fr(val, 2)} °C. " if val is not None else '') + \
+              ("Donnée provisoire, consolidée dans les jours qui suivent." if 'prelim' in ','.join(last).lower() else "Réanalyse ERA5, à deux jours du temps réel.")
+        add('mo', 'temperature', ou, f"{signe}{fr(abs(ano), 2)} °C", f"par rapport à {ref} : température moyenne {quoi}.",
+            ctx, SRC, f"{day.day} {MOIS[day.month-1]} {day.year}", th='climat', pol='no' if ano > 0 else 'info')
+        done += 1
+    if not done: raise ConnectionError('Climate Pulse injoignable ou format inattendu')
+
+# ---------------------------------------------------------------- Banquise arctique et antarctique, chaque jour (NSIDC pour la NOAA)
+NSIDC = 'https://noaadata.apps.nsidc.org/NOAA/G02135/{h}/daily/data/{H}_seaice_extent_daily_v4.0.csv'
+def banquise(L):
+    SRC = 'NSIDC, Sea Ice Index v4 (NOAA)'
+    done = 0
+    for h, nom, pkey in [('north', 'Arctique', 'arctique'), ('south', 'Antarctique', 'antarctique')]:
+        try:
+            rows = csv_rows(get(NSIDC.format(h=h, H=h[0].upper())).decode('utf-8', 'replace'))
+        except Exception:
+            continue
+        pts = []
+        for r in rows:
+            try: pts.append((dt.date(int(r[0]), int(r[1]), int(r[2])), float(r[3])))
+            except (ValueError, IndexError): pass  # lignes d'en-tête et d'unités
+        if not pts: continue
+        day, ext = pts[-1]
+        doy = day.timetuple().tm_yday
+        ref = sorted(v for d, v in pts if 1981 <= d.year <= 2010 and abs(d.timetuple().tm_yday - doy) <= 2)
+        if len(ref) < 20: continue
+        med = ref[len(ref) // 2]
+        diff = ext - med
+        add('mo', 'banquise', f"Banquise {nom.lower()}", f"{fr(ext, 2)} M km²",
+            f"d'étendue de glace de mer en {nom}.",
+            f"{'−' if diff < 0 else '+'}{fr(abs(diff) * 1e6)} km² par rapport à la médiane 1981-2010 à cette date ({fr(med, 2)} M km²).",
+            SRC, f"{day.day} {MOIS[day.month-1]} {day.year}", L['points'][pkey], th='climat', pol='no' if diff < 0 else 'info')
+        done += 1
+    if not done: raise ConnectionError('NSIDC injoignable ou format inattendu')
+
+# ---------------------------------------------------------------- Température mondiale du mois (NASA GISS, GISTEMP v4)
+def gistemp(L):
+    rows = csv_rows(get('https://data.giss.nasa.gov/gistemp/tabledata_v4/GLB.Ts+dSST.csv').decode('utf-8', 'replace'))
+    hi = next(i for i, r in enumerate(rows) if r and r[0] == 'Year')
+    head = rows[hi]
+    last = None
+    for r in rows[hi + 1:]:
+        if not r or not r[0].isdigit(): continue
+        for m in range(12, 0, -1):
+            v = r[head.index(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1])]
+            if v not in ('***', '****', ''):
+                last = (int(r[0]), m, float(v)); break
+    if not last: raise ValueError('GISTEMP : aucune valeur')
+    y, m, ano = last
+    add('mo', 'temperature', 'Monde', f"{'+' if ano >= 0 else '−'}{fr(abs(ano), 2)} °C",
+        f"d'écart à la moyenne 1951-1980 : température mondiale de {MOIS_LONG[m-1]} {y}.",
+        "Terres et océans. Attention : la référence 1951-1980 était déjà plus chaude que l'ère préindustrielle.",
+        'NASA GISS, GISTEMP v4', f"{MOIS[m-1]} {y}", th='climat', pol='no' if ano > 0 else 'info')
+
+# ---------------------------------------------------------------- Feux de forêt depuis le 1er janvier (Copernicus EMS, EFFIS / GWIS)
+GWIS = 'https://api2.effis.emergency.copernicus.eu/statistics/v2/gwis/'
+ISO3 = {'France': 'FRA', 'Spain': 'ESP', 'Portugal': 'PRT', 'Italy': 'ITA', 'Greece': 'GRC', 'Germany': 'DEU', 'Poland': 'POL', 'Romania': 'ROU',
+        'Bulgaria': 'BGR', 'Croatia': 'HRV', 'Sweden': 'SWE', 'Finland': 'FIN', 'Turkey': 'TUR', 'United Kingdom': 'GBR', 'Ireland': 'IRL',
+        'Albania': 'ALB', 'North Macedonia': 'MKD', 'Serbia': 'SRB', 'Bosnia and Herzegovina': 'BIH', 'Montenegro': 'MNE', 'Cyprus': 'CYP',
+        'Hungary': 'HUN', 'Austria': 'AUT', 'Norway': 'NOR', 'Latvia': 'LVA', 'Lithuania': 'LTU', 'Estonia': 'EST', 'Ukraine': 'UKR'}
+def feux(L):
+    SRC = 'Copernicus EMS, EFFIS et GWIS (feux de plus de 30 ha environ)'
+    year = dt.date.today().year
+    def cumul(q):
+        d = json.loads(get(GWIS + q, timeout=60))
+        c = d.get('banfcumulative') or []
+        c = [x for x in c if x.get('area_ha') is not None]
+        return c[-1] if c else None
+    def fetch():
+        out = {}
+        for en, iso in ISO3.items():
+            try: out[en] = cumul(f'weekly?country={iso}&year={year}')
+            except Exception: pass
+        try: out['__world'] = cumul(f'weeklyaoi?aoi=WORLD&year={year}')
+        except Exception: pass
+        if not any(out.values()): raise ConnectionError('EFFIS injoignable')
+        return out
+    D = cached(f'feux-{year}.json', 24, fetch)
+    for en, c in D.items():
+        if not c: continue
+        area, avg = num(c.get('area_ha')), num(c.get('area_ha_avg'))
+        if en == '__world':
+            add('mo', 'feu', 'Monde', f"{fr(area / 1e6, 1)} M ha" if area >= 1e6 else f"{fr(area)} ha", f"brûlés dans le monde depuis le 1er janvier {year}.",
+                (f"Moyenne à cette date : {fr(avg / 1e6, 1)} M ha. " if avg >= 1e6 else f"Moyenne à cette date : {fr(avg)} ha. " if avg else '') + "Estimation par satellite, système mondial GWIS.",
+                SRC, str(year), th='climat', pol='no' if avg and area > avg * 1.1 else 'info')
+            continue
+        P = L['pays'].get(en)
+        if not P or area < 1000 or P.get('scales') not in ('eu', 'both'): continue
+        ratio = area / avg if avg else None
+        add('eu', 'feu', P['fr'], f"{fr(area)} ha", f"brûlés par les feux de forêt depuis le 1er janvier {year}.",
+            (f"{fr(ratio, 1)} fois la moyenne à cette date. " if ratio else '') + "Seuls les feux d'environ 30 ha et plus sont cartographiés.",
+            SRC, str(year), P['eu'], P.get('eu_id'), th='climat', pol='no' if ratio and ratio > 1.2 else 'info')
+
+# ---------------------------------------------------------------- main
+# ---------------------------------------------------------------- outils data.gouv
+DG = 'https://www.data.gouv.fr/api/1/datasets/r/'  # lien stable vers la dernière version d'un fichier
+def table(raw):
+    """CSV (éventuellement gzip) → lignes. Séparateur et encodage détectés."""
+    if raw[:2] == b'\x1f\x8b':  # décompression plafonnée (protection contre une « bombe » gzip)
+        raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(400_000_000 + 1)
+        if len(raw) > 400_000_000: raise ValueError('fichier décompressé trop gros')
+    try:
+        txt = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        txt = raw.decode('cp1252', errors='replace')
+    head = txt.split('\n', 1)[0]
+    sep = ';' if head.count(';') > head.count(',') else ','
+    return csv.DictReader(io.StringIO(txt), delimiter=sep)
+def date_any(v):
+    v = str(v or '').strip()[:10]
+    try:
+        if '/' in v:
+            j, m, a = v.split('/'); return dt.date(int(a), int(m), int(j))
+        return dt.date.fromisoformat(v)
+    except (ValueError, TypeError):
+        return None
+def dep_of(code):
+    code = str(code or '').zfill(5)
+    return code[:3] if code.startswith('97') else code[:2]
+def pct(a, b):
+    return (a / b - 1) * 100 if b else 0.0
+def signe(x):
+    return ('+' if x >= 0 else '−') + fr(abs(x)) + ' %'
+
+# ---------------------------------------------------------------- TERRITOIRES : sols artificialisés (Cerema)
+ENAF = DG + 'b258feec-f8ff-4e0a-93b3-baf1fe46ef66'
+def artificialisation(L):
+    def fetch():
+        nat, dep = collections.Counter(), collections.defaultdict(collections.Counter)
+        for r in table(get(ENAF, timeout=240)):
+            d = r.get('iddep') or ''
+            for y in range(11, 30):
+                k = f'naf{y:02d}art{y+1:02d}'
+                if k not in r: break
+                v = num(r[k]) / 1e4  # m² → ha
+                nat[str(2000 + y)] += v; dep[d][str(2000 + y)] += v
+        return {'nat': nat, 'dep': dep}
+    c = cached('enaf.json', 24 * 30, fetch)
+    SRC = "Cerema, consommation d'espaces NAF (fichiers fonciers)"
+    nat = {int(k): v for k, v in c['nat'].items()}
+    ys = sorted(nat); last = ys[-1]
+    ref = [y for y in ys if 2011 <= y <= 2020]; rec = [y for y in ys if y >= 2021]
+    if not ref or not rec: raise ValueError('séries incomplètes')
+    mini = nat[last] <= min(nat.values())
+    add('fr', 'sol', 'France entière', fr(nat[last]) + ' ha',
+        f"d'espaces naturels, agricoles et forestiers urbanisés en {last}" + (", au plus bas depuis 2011." if mini else "."),
+        f"Dernière année encore provisoire. En {ys[0]}, c'était {fr(nat[ys[0]])} ha. Un terrain de football fait 0,7 ha.",
+        SRC, f'bilan {last}', th='territoires', pol='go' if mini else 'no')
+    a, b = sum(nat[y] for y in rec) / len(rec), sum(nat[y] for y in ref) / len(ref)
+    p = pct(a, b)
+    add('fr', 'sol', 'France entière', signe(p), "rythme d'urbanisation des sols naturels depuis 2021, comparé à 2011-2020.",
+        f"La loi Climat et résilience de 2021 fixait −50 % pour 2021-2031. Moyenne récente : {fr(a)} ha par an.",
+        SRC, f'2021-{last}', th='territoires', pol='go' if p <= -50 else 'no')
+    deps = []
+    for d, v in c['dep'].items():
+        v = {int(k): x for k, x in v.items()}
+        b = sum(v.get(y, 0) for y in ref) / len(ref)
+        if d in L['dep'] and b >= 30:
+            a = sum(v.get(y, 0) for y in rec) / len(rec)
+            deps.append((pct(a, b), d, a, b))
+    deps.sort()
+    for p, d, a, b in deps[:5] + [x for x in deps[-3:] if x not in deps[:5]]:
+        D = L['dep'][d]
+        add('fr', 'sol', D['n'], signe(p), "rythme d'urbanisation des sols naturels depuis 2021, comparé à 2011-2020.",
+            f"{fr(a)} ha par an en moyenne, contre {fr(b)} ha auparavant. Objectif national : −50 %.",
+            SRC, f'2021-{last}', D['xy'], th='territoires', pol='go' if p <= -50 else 'no')
+
+# ---------------------------------------------------------------- CLIMAT : catastrophes naturelles reconnues (Géorisques, GASPAR)
+GASPAR = 'https://files.georisques.fr/GASPAR/gaspar.zip'
+def catnat(L):
+    def fetch():
+        z = zipfile.ZipFile(io.BytesIO(get(GASPAR, timeout=240, cap=300_000_000)))
+        name = next(n for n in z.namelist() if 'catnat' in n.lower() and n.lower().endswith('.csv'))
+        if z.getinfo(name).file_size > 400_000_000: raise ValueError('fichier catnat anormalement gros')
+        today = dt.date.today(); since = today - dt.timedelta(days=90)
+        ytd, communes, deps, risques = collections.Counter(), set(), collections.Counter(), collections.Counter()
+        for r in table(z.read(name)):
+            k = {str(kk).lower(): vv for kk, vv in r.items() if kk}
+            com = next((v for kk, v in k.items() if 'commune' in kk and 'cod' in kk), '')
+            pub = date_any(next((v for kk, v in k.items() if 'pub_jo' in kk), None) or next((v for kk, v in k.items() if 'pub_arr' in kk), None))
+            lib = next((v for kk, v in k.items() if 'lib_risque' in kk), '') or ''
+            if not pub or not com: continue
+            if (pub.month, pub.day) <= (today.month, today.day): ytd[str(pub.year)] += 1
+            if pub >= since:
+                communes.add(com); deps[dep_of(com)] += 1; risques[lib.strip()] += 1
+        return {'ytd': ytd, 'n90': len(communes), 'deps': deps, 'risques': risques, 'asof': today.isoformat()}
+    c = cached('catnat.json', 24 * 7, fetch)
+    SRC = 'Géorisques, base GASPAR (arrêtés CatNat)'
+    y = dt.date.fromisoformat(c['asof']).year
+    now = c['ytd'].get(str(y), 0)
+    past = [c['ytd'].get(str(a), 0) for a in range(y - 10, y)]
+    moy = sum(past) / len(past)
+    add('fr', 'catnat', 'France entière', fr(now), "reconnaissances de catastrophe naturelle publiées depuis le 1er janvier, commune par commune.",
+        f"Moyenne des dix années précédentes à la même date : {fr(moy)}. La reconnaissance ouvre l'indemnisation des sinistrés.",
+        SRC, f"au {dfr(c['asof'])}", th='climat', pol='info')
+    top = ', '.join(f"{(k or 'autre').split('-')[0].strip().lower()} ({fr(v)})" for k, v in Counter_top(c['risques'], 3))
+    if c['n90']:
+        add('fr', 'catnat', 'France entière', fr(c['n90']), "communes reconnues en catastrophe naturelle ces trois derniers mois.",
+            f"Principaux aléas : {top}.", SRC, f"au {dfr(c['asof'])}", th='climat', pol='info')
+    for d, n in Counter_top(c['deps'], 6):
+        if d not in L['dep']: continue
+        D = L['dep'][d]
+        add('fr', 'catnat', D['n'], fr(n), "reconnaissances de catastrophe naturelle ces trois derniers mois dans le département.",
+            "Inondations, sécheresse des sols argileux, tempêtes : chaque arrêté concerne une commune et un épisode.",
+            SRC, f"au {dfr(c['asof'])}", D['xy'], th='climat', pol='info')
+def Counter_top(d, n):
+    return sorted(((k, v) for k, v in d.items() if v), key=lambda kv: -kv[1])[:n]
+
+# ---------------------------------------------------------------- TERRITOIRES : plans climat des intercommunalités (ADEME)
+PCAET = 'https://data.ademe.fr/data-fair/api/v1/datasets/pcaet-(v2)-demarches-partie-1-entete/values_agg?'
+def plans_climat(L):
+    def fetch():
+        q = urllib.parse.urlencode({'field': 'Demarche_etat', 'metric': 'sum', 'metric_field': 'Population_couverte', 'agg_size': 20})
+        return {a['value']: [a['total'], a['metric']] for a in json.loads(get(PCAET + q))['aggs']}
+    c = cached('pcaet.json', 24 * 7, fetch)
+    SRC = 'ADEME, Territoires & Climat (PCAET)'
+    act = c.get('Mise en oeuvre') or c.get('Mise en œuvre') or [0, 0]
+    autres = sum(v[0] for k, v in c.items() if k not in ('Mise en oeuvre', 'Mise en œuvre'))
+    add('fr', 'plan', 'France entière', fr(act[0]), "plans climat-air-énergie d'intercommunalités en cours d'application.",
+        f"Ils couvrent {fr(act[1] / 1e6, 1)} millions d'habitants. {fr(autres)} autres sont en préparation ou en consultation.",
+        SRC, 'registre à jour', th='territoires', pol='go')
+
+# ---------------------------------------------------------------- MOBILITÉ : aménagements cyclables (Géovélo, OpenStreetMap)
+VELO_FR, VELO_DEP = DG + '35962a9b-7344-49a8-980f-3cc7c21eb9b8', DG + '93d39bb6-0aa0-4d79-95ea-f8ffb369feb4'
+SUR = ('pistes cyclables', 'voies vertes')
+def cyclable(L):
+    def fetch():
+        nat, dep = collections.defaultdict(lambda: [0.0, 0.0, 0.0]), collections.defaultdict(lambda: [0.0, 0.0])
+        for r in table(get(VELO_FR)):
+            if r.get('geocode_country') != 'FR_METRO': continue
+            v = nat[r['annee']]; km = num(r.get('numerateur'))
+            v[0] += km; v[2] = num(r.get('denominateur'))
+            if r.get('type_amenagement') in SUR: v[1] += km
+        for r in table(get(VELO_DEP)):
+            if r.get('type_amenagement') in SUR:
+                dep[f"{r.get('geocode_departement')}|{r['annee']}"][0] += num(r.get('numerateur'))
+        return {'nat': nat, 'dep': {k: v[0] for k, v in dep.items()}}
+    c = cached('velo.json', 24 * 30, fetch)
+    SRC = 'Géovélo, OpenStreetMap, tableau de bord des mobilités durables'
+    ys = sorted(c['nat']); y, p = ys[-1], ys[-2] if len(ys) > 1 else None
+    tot, sur, pop = c['nat'][y]
+    add('fr', 'velo', 'France hexagonale', fr(tot / pop * 1000, 1) + ' km', "d'aménagements cyclables pour 1 000 habitants.",
+        f"{fr(tot)} km au total, dont {fr(sur)} km de pistes et voies vertes séparées des voitures.", SRC, f'au 1er janv. {y}', th='mobilite', pol='go')
+    if p:
+        g = sur - c['nat'][p][1]
+        add('fr', 'velo', 'France hexagonale', ('+' if g >= 0 else '−') + fr(abs(g)) + ' km', f"de pistes et voies vertes en un an ({p} → {y}).",
+            "Mesuré dans OpenStreetMap : une partie de la hausse vient d'une cartographie plus complète.", SRC, f'au 1er janv. {y}', th='mobilite', pol='go' if g > 0 else 'no')
+        gains = []
+        for k, km in c['dep'].items():
+            d, a = k.split('|')
+            if a == y and d in L['dep']: gains.append((km - c['dep'].get(f'{d}|{p}', km), d, km))
+        for g, d, km in sorted(gains, reverse=True)[:6]:
+            if g <= 0: break
+            D = L['dep'][d]
+            add('fr', 'velo', D['n'], '+' + fr(g) + ' km', "de pistes cyclables et voies vertes en un an dans le département.",
+                f"{fr(km)} km au total au 1er janvier {y}. Source participative, à lire comme une tendance.", SRC, f'au 1er janv. {y}', D['xy'], th='mobilite', pol='go')
+
+# ---------------------------------------------------------------- VIVANT : atlas de la biodiversité communale (OFB)
+ABC = DG + 'dd9361b1-c815-4c0c-838b-ef47e9b9a355'
+def atlas_biodiversite(L):
+    def fetch():
+        rows = [{k: r.get(k) for k in ('code_geographique', 'libelle_geographique', 'nom', 'annee_debut', 'avancement')} for r in table(get(ABC))]
+        return rows
+    rows = cached('abc.json', 24 * 7, fetch)
+    SRC = 'OFB, Atlas de la biodiversité communale'
+    communes = {r['code_geographique'] for r in rows if r['code_geographique']}
+    projets = {r['nom'] for r in rows if r['nom']}
+    fini = {r['nom'] for r in rows if (r['avancement'] or '').lower().startswith('fini')}
+    add('fr', 'atlas', 'France entière', fr(len(communes)), "communes couvertes par un Atlas de la biodiversité communale.",
+        f"{fr(len(projets))} atlas, dont {fr(len(fini))} terminé{'s' if len(fini) > 1 else ''} : inventaires de la faune, de la flore et des milieux, menés avec les habitants.",
+        SRC, 'recensement OFB', th='vivant', pol='go')
+    y = dt.date.today().year
+    recents = [r for r in rows if str(r['annee_debut'] or '')[:4].isdigit() and int(str(r['annee_debut'])[:4]) >= y - 2]
+    vus = set()
+    for r in sorted(recents, key=lambda r: str(r['annee_debut']), reverse=True):
+        if r['nom'] in vus or r['code_geographique'] not in L['com']: continue
+        vus.add(r['nom'])
+        add('fr', 'atlas', r['libelle_geographique'] or r['nom'], str(r['annee_debut'])[:4], f"lancement de « {r['nom']} ».",
+            "Un atlas recense espèces et milieux pour mieux les protéger dans les choix d'aménagement.",
+            SRC, 'recensement OFB', L['com'][r['code_geographique']], th='vivant', pol='go')
+        if len(vus) >= 10: break
+
+# ---------------------------------------------------------------- VIOLENCES : victimes enregistrées (SSMSI), à l'échelle nationale seulement
+SSMSI = DG + '75753852-aca0-4c53-bfd4-a29513358d2f'
+VIOL = {'Violences physiques intrafamiliales': "victimes de violences physiques intrafamiliales enregistrées par la police et la gendarmerie en {y}.",
+        'Violences sexuelles': "victimes de violences sexuelles enregistrées par la police et la gendarmerie en {y}."}
+def violences(L):
+    def fetch():
+        s = collections.Counter()
+        for r in table(get(SSMSI)):
+            if r.get('indicateur') in VIOL: s[f"{r['indicateur']}|{r['annee']}"] += num(r.get('nombre'))
+        return s
+    c = cached('ssmsi.json', 24 * 7, fetch)
+    SRC = "SSMSI, délinquance enregistrée (ministère de l'Intérieur)"
+    for ind, txt in VIOL.items():
+        ys = sorted(int(k.split('|')[1]) for k in c if k.startswith(ind + '|'))
+        if len(ys) < 2: continue
+        y = ys[-1]; n, p = c[f'{ind}|{y}'], c[f'{ind}|{y-1}']
+        add('fr', 'ecoute', 'France entière', fr(n), txt.format(y=y),
+            f"Aide : 3919 (femmes), 119 (enfants). Urgence : 17. {signe(pct(n, p))} en un an, en partie parce que les plaintes augmentent.",
+            SRC, f'bilan {y}', th='violences', pol='no')
+    add('fr', 'ecoute', 'France entière', '11 000', "places d'hébergement réservées aux femmes victimes de violences.",
+        "Aide : 3919, gratuit et anonyme, 24 h sur 24. Urgence : 17. Deux fois plus de places qu'en 2017.",
+        "DIHAL, hébergement des femmes victimes de violences", 'juin 2024', th='violences', pol='go')
+
+# ---------------------------------------------------------------- ATTENTION DU PUBLIC : lectures Wikipédia (Wikimedia)
+WIKI = 'https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/{p}/all-access/user/{a}/daily/{s}/{e}'
+ARTICLES = [('fr', 'fr.wikipedia', 'Réchauffement climatique', 'Wikipédia en français', 'climat'),
+            ('fr', 'fr.wikipedia', 'Biodiversité', 'Wikipédia en français', 'vivant'),
+            ('fr', 'fr.wikipedia', 'Transition énergétique', 'Wikipédia en français', 'energie'),
+            ('mo', 'en.wikipedia', 'Climate change', 'Wikipédia en anglais', 'climat')]
+def wikipedia(L):
+    def fetch():
+        e = dt.date.today() - dt.timedelta(days=1); s = e - dt.timedelta(days=60)
+        out = {}
+        for sc, proj, art, place, th in ARTICLES:
+            url = WIKI.format(p=proj, a=urllib.parse.quote(art.replace(' ', '_'), safe=''), s=s.strftime('%Y%m%d00'), e=e.strftime('%Y%m%d00'))
+            items = json.loads(get(url)).get('items', [])
+            if len(items) > 20: out[art] = [[i['timestamp'][:8], i['views']] for i in items]
+        return out
+    c = cached('wikipedia.json', 6, fetch)
+    for sc, proj, art, place, th in ARTICLES:
+        s = c.get(art)
+        if not s: continue
+        (d, v), med = s[-1], statistics.median(x[1] for x in s[:-1])
+        iso = f'{d[:4]}-{d[4:6]}-{d[6:8]}'
+        add(sc, 'lecture', place, fr(v), f"lectures de l'article « {art} » le {dfr(iso)}.",
+            f"Médiane des deux mois précédents : {fr(med)} par jour. Un signe de curiosité du public, pas une opinion.",
+            'Wikimedia, statistiques de consultation', dfr(iso), th=th, pol='info')
+
+# ---------------------------------------------------------------- MOBILITÉ : points de recharge ouverts au public (base nationale IRVE)
+IRVE = 'https://proxy.transport.data.gouv.fr/resource/consolidation-transport-irve-statique'
+class _Cap(io.RawIOBase):
+    """Lit un flux HTTP en refusant d'aller au-delà d'une taille plafond."""
+    def __init__(self, r, cap): self.r, self.left = r, cap
+    def readable(self): return True
+    def readinto(self, b):
+        if self.left <= 0: raise ValueError('réponse trop volumineuse')
+        n = self.r.readinto(memoryview(b)[:min(len(b), self.left)]) or 0
+        self.left -= n; return n
+def stream_csv(url, cap=600_000_000, timeout=300):
+    """Gros CSV (plus de 40 Mo) lu ligne à ligne, sans tout charger en mémoire."""
+    assert url.startswith('https://'), url
+    host = urllib.parse.urlparse(url).hostname
+    if host in DEAD: raise ConnectionError(f'{host} injoignable')
+    r = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': UA}), timeout=timeout)
+    txt = io.TextIOWrapper(io.BufferedReader(_Cap(r, cap)), encoding='utf-8-sig', errors='replace', newline='')
+    head = txt.readline()
+    sep = ';' if head.count(';') > head.count(',') else ','
+    fields = next(csv.reader([head], delimiter=sep))
+    return csv.DictReader(txt, fieldnames=fields, delimiter=sep)
+def bornes(L):
+    def fetch():
+        today = dt.date.today(); an, mois = today - dt.timedelta(days=365), today - dt.timedelta(days=30)
+        tot = rap = n1 = n30 = 0; dep = collections.Counter()
+        for r in stream_csv(IRVE):
+            tot += 1
+            p = num(r.get('puissance_nominale'))
+            if p > 2000: p /= 1000  # certains opérateurs déclarent en watts
+            if p >= 150: rap += 1
+            d = date_any(r.get('date_mise_en_service'))
+            if d and an <= d <= today:
+                n1 += 1; n30 += d >= mois
+                com = r.get('code_insee_commune') or r.get('consolidated_code_insee_commune') or ''
+                if com: dep[dep_of(com)] += 1
+        return {'tot': tot, 'rap': rap, 'n1': n1, 'n30': n30, 'dep': dep, 'asof': today.isoformat()}
+    c = cached('irve.json', 24 * 7, fetch)
+    SRC = 'Base nationale consolidée IRVE (transport.data.gouv.fr)'
+    w = f"au {dfr(c['asof'])}"
+    add('fr', 'borne', 'France entière', fr(c['tot']), "points de recharge pour voitures électriques ouverts au public.",
+        f"Dont {fr(c['rap'])} rapides (150 kW et plus). L'État vise 400 000 points ouverts au public en 2030.", SRC, w, th='mobilite', pol='go')
+    if c['n1']:
+        add('fr', 'borne', 'France entière', '+' + fr(c['n1']), "points de recharge mis en service ces 12 derniers mois.",
+            f"Dont {fr(c['n30'])} ces 30 derniers jours. La base dépend des déclarations des opérateurs, parfois tardives.", SRC, w, th='mobilite', pol='go')
+    for d, n in Counter_top(c['dep'], 6):
+        if d not in L['dep']: continue
+        D = L['dep'][d]
+        add('fr', 'borne', D['n'], '+' + fr(n), "points de recharge publics mis en service en un an dans le département.",
+            "Voirie, parkings, commerces, aires d'autoroute : tout point accessible au public est compté.", SRC, w, D['xy'], th='mobilite', pol='go')
+
+# ---------------------------------------------------------------- MOBILITÉ : voitures électriques, ventes et parc (SDES, tableau de bord des mobilités durables)
+VP_NEUF, VP_NEUF_DEP, VP_PARC = DG + 'b5fcc8bd-d8a1-46f0-a22d-d4ebf821f453', DG + '479f9016-3fb2-404f-a37e-d81ffcea0f72', DG + 'b34a6b36-2908-4ed3-99f9-85051a0299a6'
+def _elec(v): return str(v or '').lower().replace('é', 'e').startswith('electrique')
+def voitures(L):
+    def fetch():
+        neuf, parc, dep = {}, {}, {}
+        for r in table(get(VP_NEUF)):
+            if r.get('geocode_country') == 'FR_METRO' and _elec(r.get('type_energie')): neuf[r['annee']] = [num(r['numerateur']), num(r['denominateur'])]
+        for r in table(get(VP_PARC)):
+            if r.get('geocode_country') == 'FR_METRO' and _elec(r.get('carburant')): parc[r['annee']] = [num(r['numerateur']), num(r['denominateur'])]
+        for r in table(get(VP_NEUF_DEP)):
+            if _elec(r.get('type_energie')): dep[f"{r.get('geocode_departement')}|{r['annee']}"] = [num(r['numerateur']), num(r['denominateur'])]
+        return {'neuf': neuf, 'parc': parc, 'dep': dep}
+    c = cached('voitures.json', 24 * 30, fetch)
+    SRC = 'SDES, immatriculations et parc (tableau de bord des mobilités durables)'
+    if c['neuf']:
+        ys = sorted(c['neuf']); y = ys[-1]; n, t = c['neuf'][y]; v = n / t * 100
+        p = c['neuf'][ys[-2]][0] / c['neuf'][ys[-2]][1] * 100 if len(ys) > 1 else None
+        add('fr', 'voiture', 'France hexagonale', fr(v, 1) + ' %', f"des voitures neuves immatriculées en {y} sont 100 % électriques.",
+            f"{fr(n)} voitures. " + (f"{fr(p, 1)} % en {ys[-2]}, " if p else '') + f"{fr(c['neuf'][ys[0]][0] / c['neuf'][ys[0]][1] * 100, 1)} % en {ys[0]}.",
+            SRC, f'bilan {y}', th='mobilite', pol='go' if p is None or v > p else 'no')
+        deps = sorted(((n / t * 100, k.split('|')[0], n) for k, (n, t) in c['dep'].items() if k.endswith('|' + y) and t >= 5000 and k.split('|')[0] in L['dep']), reverse=True)
+        for v, d, n in deps[:5]:
+            D = L['dep'][d]
+            add('fr', 'voiture', D['n'], fr(v, 1) + ' %', f"des voitures neuves immatriculées en {y} dans le département sont électriques.",
+                f"{fr(n)} voitures. Les voitures de société comptent là où vit ou travaille leur utilisateur.", SRC, f'bilan {y}', D['xy'], th='mobilite', pol='go')
+    if c['parc']:
+        ys = sorted(c['parc']); y = ys[-1]; n, t = c['parc'][y]
+        prev = (f" Un an plus tôt : {fr(c['parc'][ys[-2]][0] / c['parc'][ys[-2]][1] * 100, 1)} %." if len(ys) > 1 else '')
+        add('fr', 'voiture', 'France hexagonale', fr(n / t * 100, 1) + ' %', f"des voitures en circulation sont électriques au 1er janvier {y}.",
+            f"{fr(n)} voitures sur {fr(t / 1e6, 1)} millions : le parc change bien plus lentement que les ventes.{prev}",
+            SRC, f'au 1er janv. {y}', th='mobilite', pol='info')
+
+# ---------------------------------------------------------------- EUROPE ET MONDE : part des voitures neuves électriques (AIE, via Our World in Data)
+OWID_EV = 'https://ourworldindata.org/grapher/electric-car-sales-share.csv?v=1&csvType=full&useColumnShortNames=false'
+def ev_monde(L):
+    def fetch():
+        out = {}
+        rows = list(csv.reader(io.StringIO(get(OWID_EV).decode('utf-8-sig'))))
+        for r in rows[1:]:
+            if len(r) >= 4 and r[2].isdigit() and r[3]:
+                if r[0] not in out or int(r[2]) > out[r[0]][0]: out[r[0]] = [int(r[2]), num(r[3])]
+        return out
+    c = cached('ev-monde.json', 24 * 7, fetch)
+    SRC = 'AIE, Global EV Outlook (via Our World in Data)'
+    CTX = "Électriques à batterie et hybrides rechargeables, selon l'Agence internationale de l'énergie."
+    for s, n_top, n_bas in (('eu', 6, 3), ('mo', 5, 3)):
+        vals = sorted(((v, y, c_) for c_, (y, v) in c.items() if c_ in L['pays'] and L['pays'][c_]['scales'] in (s, 'both')), reverse=True)
+        for v, y, c_ in vals[:n_top] + [x for x in vals[-n_bas:] if x not in vals[:n_top]]:
+            P = L['pays'][c_]
+            add(s, 'voiture', P['fr'], fr(v) + ' %', f"des voitures neuves vendues en {y} sont électriques.", CTX, SRC, str(y), P[s], P[s + '_id'],
+                th='mobilite', pol='go' if v >= 20 else 'no')
+    for name, s, place in (('World', 'mo', 'Monde'), ('European Union (27)', 'eu', 'Union européenne'), ('Europe', 'eu', 'Europe')):
+        if name in c:
+            y, v = c[name]
+            add(s, 'voiture', place, fr(v) + ' %', f"des voitures neuves vendues en {y} sont électriques.", CTX, SRC, str(y), th='mobilite', pol='go' if v >= 20 else 'no')
+            if s == 'eu': break
+
+# ---------------------------------------------------------------- SOLUBLE(S) : l'onglet Podcast et les liens « pour aller plus loin »
+EPISODES = 'https://csoluble.media/data/episodes.csv'
+MOTS = {  # mots repérés dans le titre, les thèmes et la catégorie d'un épisode
+    'energie': ('énergie', 'solaire', 'électricité', 'renouvelable', 'éolien', 'nucléaire'),
+    'eau': ("l'eau", ' eau', 'rivière', 'sécheresse', 'nappe'),
+    'climat': ('climat', 'réchauffement', 'giec', 'canicule', 'chaleur'),
+    'territoires': ('territoire', 'urbanisme', 'artificialisation', 'collectivité', 'mairie'),
+    'logement': ('logement', 'rénovation', 'habitat', 'immobilier'),
+    'reemploi': ('réemploi', 'réparation', 'déchet', 'recyclage', 'seconde main', 'économie circulaire'),
+    'vivant': ('biodiversité', 'espèce', 'abeille', 'forêt', 'arbre', 'océan'),
+    'mobilite': ('vélo', 'mobilité', 'transport', 'train', 'voiture', 'covoiturage'),
+    'violences': ('violence', 'féminicide', 'harcèlement', 'agression'),
+    'egalite': ('égalité femmes', 'égalité entre', 'féminis', 'parité', 'sexisme', 'droits des femmes', 'menstruel'),
+    'alimentation': ('alimentation', 'agricult', ' bio ', 'biologique', 'cantine', 'paysan', 'manger', 'ferme'),
+}
+EPI = {}  # thème → épisodes (du plus récent au plus ancien)
+EPS_TOUS = {}  # identifiant → épisode
+def court(r):
+    t = (r.get('seo_title_yoast') or r.get('title') or '').split(' - Avec')[0]
+    return t[:70]
+def podcast(L):
+    CH = ('id', 'title', 'date', 'guest', 'category', 'themes', 'link_page', 'seo_title_yoast', 'questionprincipale', 'actionsconcretes', 'resumeia2lignes', 'genre')
+    rows = cached('episodes.json', 6, lambda: [{k: r.get(k) for k in CH} for r in table(get(EPISODES))
+                                               if (r.get('link_page') or '').startswith('https://csoluble.media/') and (r.get('date') or '')[:4].isdigit()])
+    rows.sort(key=lambda r: r['date'], reverse=True)
+    EPI.clear(); EPS_TOUS.clear()
+    EPS_TOUS.update({r.get('id'): r for r in rows})
+    for r in rows:
+        titre = ' ' + (r.get('title') or '').lower() + ' '
+        autres = ' ' + ' '.join([r.get('category') or ''] + (r.get('themes') or '').split(',')[:4]).lower() + ' '
+        # un thème compte s'il est dans le titre, ou à la fois dans la catégorie et les premiers mots-clés
+        score = {t: 2 * any(m in titre for m in mots) + sum(m in autres for m in mots) for t, mots in MOTS.items()}
+        ths = [t for t, v in sorted(score.items(), key=lambda kv: -kv[1]) if v >= 2]
+        r['_th'] = ths
+        for t in ths: EPI.setdefault(t, []).append(r)
+    SRC = 'Soluble(s), le podcast'
+    for r in rows[:60]:
+        q = (r.get('questionprincipale') or r.get('resumeia2lignes') or court(r)).strip()
+        a = (r.get('actionsconcretes') or '').strip()
+        n = (r.get('id') or '').replace('ep', '')
+        add('po', 'micro', r.get('guest') or 'Soluble(s)', f'ÉP. {n}' if n.isdigit() else 'ÉPISODE', q,
+            ('À faire : ' + a) if a else court(r), SRC, dfr(r['date']), th=(r['_th'] or ['societe'])[0], pol='go', u=r['link_page'])
+    g = collections.Counter(r.get('genre') for r in rows)
+    if g['F'] + g['H']:
+        add('po', 'parite', 'Soluble(s)', fr(g['F'] / (g['F'] + g['H']) * 100) + ' %', "des invités du podcast sont des femmes.",
+            f"{fr(g['F'])} femmes et {fr(g['H'])} hommes sur {fr(len(rows))} épisodes. Le podcast s'applique la règle qu'il observe ailleurs.",
+            SRC, "à ce jour", th='egalite', pol='go' if g['F'] >= g['H'] * 0.9 else 'no')
+# Liens choisis à la main : un signal n'a de lien que si un épisode traite précisément du même sujet.
+# (type de signal, échelles concernées, épisodes du plus précis au moins précis)
+LIENS = [('secheresse', 'fr', ['ep129', 'ep58']), ('nappe', 'fr', ['ep129', 'ep58']), ('riviere', 'fr', ['ep58', 'ep129']),
+         ('feu', 'fr eu mo', ['ep131']), ('catnat', 'fr', ['ep95']), ('temperature', 'fr eu mo', ['ep128', 'ep133']),
+         ('co2', 'fr eu mo', ['ep48']), ('voiture', 'fr eu mo', ['ep122', 'ep16']), ('borne', 'fr', ['ep122']),
+         ('train', 'fr eu', ['ep3']), ('solaire', 'fr', ['ep8']), ('eolien', 'fr', ['ep8']),
+         ('enr', 'fr', ['ep8', 'ep59']), ('sobriete', 'fr', ['ep8']), ('atlas', 'fr', ['ep69']), ('espece', 'fr', ['ep69']), ('champ', 'fr', ['ep88', 'ep125'])]
+def lier_episodes():
+    """Ajoute « Sur ce sujet dans Soluble(s) » aux signaux qui ont un épisode précis (liste LIENS)."""
+    par_id = {r.get('id'): r for eps in EPI.values() for r in eps}
+    par_id.update(EPS_TOUS)
+    regles = {k: (sc.split(), ids) for k, sc, ids in LIENS}
+    for e in EV:
+        if e['s'] == 'po' or 'u' in e: continue
+        if e['k'] == 'ecoute':  # violences : l'épisode dépend du type de violence
+            ids = ['ep132', 'ep23'] if 'sexuelles' in e['t'] else ['ep46', 'ep51'] if 'hébergement' in e['t'] else ['ep46', 'ep94']
+        elif e['k'] in regles and e['s'] in regles[e['k']][0]:
+            ids = regles[e['k']][1]
+        else:
+            continue
+        ids = [i for i in ids if i in par_id]
+        if not ids: continue
+        r = par_id[ids[int(e['id'], 16) % len(ids)]]
+        e['u'], e['ut'] = r['link_page'][:300], court(r)
+
+# ---------------------------------------------------------------- ÉGALITÉ : femmes élues (Répertoire national des élus)
+RNE = {'maires': DG + '2876a346-d50c-4911-934e-19ee07b0e503', 'deputes': DG + '1ac42ff4-1336-44f8-a221-832039dbc142',
+       'senateurs': DG + 'b78f8945-509f-4609-a4a7-3048b8370479'}
+def elues(L):
+    def fetch():
+        out = {}
+        for k, url in RNE.items():
+            n, f, dep = 0, 0, collections.defaultdict(lambda: [0, 0])
+            for r in table(get(url)):
+                sexe = next((v for kk, v in r.items() if kk and 'sexe' in kk.lower()), '')
+                if sexe not in ('F', 'M'): continue
+                n += 1; f += sexe == 'F'
+                if k == 'maires':
+                    d = next((v for kk, v in r.items() if kk and kk.lower().startswith('code du d')), '') or ''
+                    dep[d][0] += 1; dep[d][1] += sexe == 'F'
+            out[k] = {'n': n, 'f': f, 'dep': dep}
+        return out
+    c = cached('elues.json', 24 * 7, fetch)
+    SRC = "Répertoire national des élus (ministère de l'Intérieur)"
+    m = c['maires']
+    if m['n']:
+        add('fr', 'parite', 'France entière', fr(m['f'] / m['n'] * 100) + ' %', "des maires sont des femmes.",
+            f"{fr(m['f'])} maires sur {fr(m['n'])}. Depuis mars 2026, toutes les listes municipales sont paritaires ; les fauteuils de maire, non.",
+            SRC, 'répertoire à jour', th='egalite', pol='no' if m['f'] / m['n'] < 0.4 else 'go')
+    for k, txt in (('deputes', "des députés sont des femmes."), ('senateurs', "des sénateurs sont des femmes.")):
+        v = c.get(k) or {}
+        if v.get('n'):
+            add('fr', 'parite', 'France entière', fr(v['f'] / v['n'] * 100) + ' %', txt, f"{fr(v['f'])} sur {fr(v['n'])} élus en fonction.",
+                SRC, 'répertoire à jour', th='egalite', pol='no' if v['f'] / v['n'] < 0.4 else 'go')
+    deps = sorted(((f / n * 100, d, f, n) for d, (n, f) in m['dep'].items() if n >= 50 and d in L['dep']), reverse=True)
+    for p, d, f, n in deps[:4] + [x for x in deps[-3:] if x not in deps[:4]]:
+        D = L['dep'][d]
+        add('fr', 'parite', D['n'], fr(p) + ' %', "des maires du département sont des femmes.", f"{fr(f)} maires sur {fr(n)} communes.",
+            SRC, 'répertoire à jour', D['xy'], th='egalite', pol='no' if p < 40 else 'go')
+
+# ---------------------------------------------------------------- ÉGALITÉ, EUROPE ET MONDE : femmes au Parlement (Banque mondiale, d'après l'UIP)
+WB_PARL = 'https://api.worldbank.org/v2/country/all/indicator/SG.GEN.PARL.ZS?format=json&mrnev=1&per_page=400'
+WB_NOMS = {'Russian Federation': 'Russia', 'Egypt, Arab Rep.': 'Egypt', 'Iran, Islamic Rep.': 'Iran', 'Korea, Rep.': 'South Korea',
+           'Turkiye': 'Turkey', 'Venezuela, RB': 'Venezuela', 'Slovak Republic': 'Slovakia', 'Viet Nam': 'Vietnam', 'Czech Republic': 'Czechia',
+           'Congo, Dem. Rep.': 'Democratic Republic of Congo', 'Yemen, Rep.': 'Yemen', 'Syrian Arab Republic': 'Syria', 'Lao PDR': 'Laos',
+           'Kyrgyz Republic': 'Kyrgyzstan', 'Gambia, The': 'Gambia', 'Bahamas, The': 'Bahamas', "Cote d'Ivoire": "Cote d'Ivoire"}
+def parlements(L):
+    def fetch():
+        data = json.loads(get(WB_PARL))
+        return {WB_NOMS.get(r['country']['value'], r['country']['value']): [r['date'], r['value']] for r in data[1] if r.get('value') is not None}
+    c = cached('parlements.json', 24 * 7, fetch)
+    SRC = "Banque mondiale, d'après l'Union interparlementaire"
+    for s, n_top, n_bas in (('eu', 5, 3), ('mo', 5, 3)):
+        vals = sorted(((v, y, k) for k, (y, v) in c.items() if k in L['pays'] and L['pays'][k]['scales'] in (s, 'both')), reverse=True)
+        for v, y, k in vals[:n_top] + [x for x in vals[-n_bas:] if x not in vals[:n_top]]:
+            P = L['pays'][k]
+            add(s, 'parite', P['fr'], fr(v) + ' %', "des sièges du Parlement national sont occupés par des femmes.",
+                "Chambre basse ou unique. La parité, c'est 50 %.", SRC, str(y), P[s], P[s + '_id'], th='egalite', pol='go' if v >= 40 else 'no')
+    if 'World' in c:
+        y, v = c['World']
+        add('mo', 'parite', 'Monde', fr(v) + ' %', "des sièges des parlements du monde sont occupés par des femmes.",
+            "Moyenne mondiale, chambre basse ou unique. La parité, c'est 50 %.", SRC, str(y), th='egalite', pol='no')
+
+# ---------------------------------------------------------------- ALIMENTATION : agriculture biologique (Agence Bio)
+BIO = DG + '63bafa6f-af79-41f4-b16f-3b79be36a410'
+def agriculture_bio(L):
+    def fetch():
+        nat, dep = collections.defaultdict(lambda: [0.0, 0.0, 0.0]), {}
+        for r in table(get(BIO)):
+            y = r.get('annee'); d = (r.get('codedepartement') or '').strip()
+            if not y: continue
+            v = nat[y]; sb, c1, ne = num(r.get('surfbio')), num(r.get('surfc1')), num(r.get('nb_exp'))
+            v[0] += sb; v[1] += c1; v[2] += ne
+            dep[f'{d}|{y}'] = sb
+        return {'nat': nat, 'dep': dep}
+    c = cached('bio.json', 24 * 30, fetch)
+    SRC = 'Agence Bio, surfaces et opérateurs certifiés'
+    ys = sorted(c['nat']); y, p = ys[-1], ys[-2]
+    sb, c1, ne = c['nat'][y]; sbp, c1p, nep = c['nat'][p]
+    add('fr', 'champ', 'France entière', fr(sb / 1e6, 2) + ' M ha', f"cultivés en bio en {y}, conversion comprise.",
+        f"{signe(pct(sb, sbp))} sur un an. {fr(ne)} fermes bio ({signe(pct(ne, nep))}).", SRC, f'bilan {y}', th='alimentation',
+        pol='go' if sb >= sbp else 'no')
+    pic = max(ys, key=lambda a: c['nat'][a][1])
+    add('fr', 'champ', 'France entière', fr(c1) + ' ha', f"entrés en conversion bio en {y} (première année).",
+        f"Contre {fr(c['nat'][pic][1])} ha en {pic}, l'année record. Les conversions disent si le bio continue de gagner du terrain.",
+        SRC, f'bilan {y}', th='alimentation', pol='go' if c1 >= c1p else 'no')
+    var = []
+    for k, v in c['dep'].items():
+        d, a = k.split('|')
+        if a == y and d in L['dep'] and f'{d}|{p}' in c['dep']: var.append((v - c['dep'][f'{d}|{p}'], d, v))
+    var.sort(reverse=True)
+    for g, d, v in var[:4] + [x for x in var[-3:] if x not in var[:4]]:
+        D = L['dep'][d]
+        add('fr', 'champ', D['n'], ('+' if g >= 0 else '−') + fr(abs(g)) + ' ha', f"de surfaces bio en un an dans le département ({p} → {y}).",
+            f"{fr(v)} ha cultivés en bio en {y}, conversion comprise.", SRC, f'bilan {y}', D['xy'], th='alimentation', pol='go' if g >= 0 else 'no')
+
+# ---------------------------------------------------------------- FAITS ANNUELS saisis à la main (sources publiques, mis à jour une fois par an)
+def faits_annuels(L):
+    add('fr', 'foret', 'France hexagonale', '39 Mt', "de CO₂ absorbées chaque année par les forêts sur la dernière décennie, contre 63 Mt en 2005-2013.",
+        "Le puits de carbone forestier a fondu de près de 40 %. L'inventaire 2026 note qu'il ne se dégrade plus.",
+        'IGN, inventaire forestier national', 'édition 2026', th='climat', pol='no')
+
+# ---------------------------------------------------------------- VERSION TEXTE : référencement, accessibilité, moteurs et IA
+SITE_URL = 'https://direct.csoluble.media/'
+ECHELLES = [('fr', 'France'), ('eu', 'Europe'), ('mo', 'Monde'), ('po', 'Le podcast Soluble(s)')]
+NOMS_THEMES = [('energie', 'Énergie'), ('eau', 'Eau'), ('climat', 'Climat'), ('territoires', 'Territoires'), ('logement', 'Logement'),
+               ('reemploi', 'Réemploi'), ('vivant', 'Vivant'), ('mobilite', 'Mobilité'), ('alimentation', 'Alimentation'),
+               ('egalite', 'Égalité'), ('violences', 'Violences'), ('societe', 'Société')]
+POL_NOMS = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
+REGLES = ["Chaque fait vient d'une donnée publique, avec sa source et sa date, sans retouche.",
+          "Vert : ce qui avance. Rouge : ce qui reste à faire. Blanc : un constat. Une carte qui ne montrerait que les progrès ferait de la communication.",
+          "Un chiffre trop long ou invraisemblable n'est jamais tronqué : le fait est écarté.",
+          "Espèces menacées jamais montrées ; observations floutées à 10 km, 50 km pour les groupes sensibles.",
+          "Violences : chiffres nationaux uniquement. Élus : des parts de femmes, aucun nom. Logement : aucune adresse.",
+          "Aucun cookie ni mesure d'audience sans l'accord du visiteur (Google Analytics, refus aussi simple que l'accord)."]
+TETE = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{titre}</title>
+<meta name="description" content="{desc}">
+<meta name="robots" content="index, follow, max-snippet:-1">
+<link rel="canonical" href="{url}etat.html">
+<link rel="alternate" type="text/markdown" href="etat.md">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Soluble(s)">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:title" content="{titre}">
+<meta property="og:description" content="{desc}">
+<meta property="og:url" content="{url}etat.html">
+<meta property="og:image" content="{url}og.png">
+<meta property="article:modified_time" content="{gen}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="author" content="Simon Icard, Soluble(s)">
+<link rel="stylesheet" href="etat.css">
+<script type="application/ld+json">{ld}</script>
+</head>
+<body><div class="wrap">
+<p><a href="./">← La carte en direct</a></p>
+<h1>L'état de la transition, <em>en direct</em></h1>
+<p class="lead">{n} faits vérifiables, tirés de données publiques, sur ce qui avance et ce qui reste à faire, en France, en Europe et dans le monde. Et {n_ep} épisodes du podcast Soluble(s) pour aller vers les solutions.</p>
+<p class="meta">Mis à jour le <time datetime="{gen}">{maj}</time> (heure de Paris). Nouvelle mise à jour toutes les 15 minutes. Une publication de <a href="https://csoluble.media/">Soluble(s)</a>, le podcast des solutions.</p>
+<nav aria-label="Sommaire"><ul>"""
+
+def publier_textes(out):
+    import html
+    h = html.escape
+    quand = to_paris(out['generated'].replace('Z', '+00:00'))
+    maj = f"{quand.day} {MOIS_LONG[quand.month - 1]} {quand.year} à {quand.hour}h{quand.minute:02d}"
+    ev = out['events']; n = sum(e['s'] != 'po' for e in ev); n_ep = len(ev) - n
+    groupes = [(sc, nom, [(tk, tn, [e for e in ev if e['s'] == sc and e['th'] == tk]) for tk, tn in NOMS_THEMES]) for sc, nom in ECHELLES]
+    sources = sorted({e['src'] for e in ev})
+    titre = f"L'état de la transition, en direct : {n} faits sourcés · Soluble(s)"
+    desc = (f"{n} faits vérifiables sur la transition écologique et sociale, en France, en Europe et dans le monde, tirés de données "
+            f"publiques et mis à jour toutes les 15 minutes. Dernière mise à jour : {maj}.")
+    ld = {'@context': 'https://schema.org', '@graph': [
+        {'@type': 'WebPage', '@id': SITE_URL + 'etat.html', 'url': SITE_URL + 'etat.html', 'name': titre, 'description': desc, 'inLanguage': 'fr-FR',
+         'dateModified': out['generated'], 'isPartOf': {'@id': SITE_URL + '#site'}, 'mainEntity': {'@id': SITE_URL + '#donnees'},
+         'author': {'@id': 'https://csoluble.media/simon-icard/#person'}, 'publisher': {'@id': 'https://csoluble.media/#org'}},
+        {'@type': 'Dataset', '@id': SITE_URL + '#donnees', 'name': 'En direct de la transition : signaux sourcés', 'description': desc,
+         'url': SITE_URL + 'etat.html', 'dateModified': out['generated'], 'inLanguage': 'fr-FR', 'isAccessibleForFree': True,
+         'creator': {'@type': 'Organization', '@id': 'https://csoluble.media/#org', 'name': 'Soluble(s)', 'url': 'https://csoluble.media/'},
+         'author': {'@type': 'Person', '@id': 'https://csoluble.media/simon-icard/#person', 'name': 'Simon Icard', 'url': 'https://csoluble.media/simon-icard/',
+                    'jobTitle': 'Journaliste, créateur et producteur du podcast Soluble(s)'},
+         'spatialCoverage': ['France', 'Europe', 'Monde'], 'variableMeasured': [t for _, t in NOMS_THEMES[:11]],
+         'isBasedOn': sources[:60], 'usageInfo': SITE_URL + 'llms.txt',
+         'distribution': [{'@type': 'DataDownload', 'encodingFormat': 'application/json', 'contentUrl': SITE_URL + 'data.json'},
+                          {'@type': 'DataDownload', 'encodingFormat': 'text/markdown', 'contentUrl': SITE_URL + 'etat.md'}]}]}
+    # le JSON-LD ne peut pas contenir « </script> » : on neutralise les chevrons
+    ld_txt = json.dumps(ld, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
+    H = [TETE.format(titre=h(titre), desc=h(desc), url=SITE_URL, gen=out['generated'], ld=ld_txt, n=n, n_ep=n_ep, maj=maj)]
+    H += [f'<li><a href="#{sc}">{h(nom)}</a></li>' for sc, nom, _ in groupes] + ['<li><a href="#methode">Méthode</a></li><li><a href="#sources">Sources</a></li></ul></nav>']
+    M = ["# L'état de la transition, en direct (Soluble(s))", '', f"{n} faits vérifiables tirés de données publiques. Mis à jour le {maj} (heure de Paris), toutes les 15 minutes.",
+         f"Carte interactive : {SITE_URL} · Données brutes : {SITE_URL}data.json", '']
+    for sc, nom, themes in groupes:
+        if not any(l for _, _, l in themes): continue
+        H.append(f'<section id="{sc}"><h2>{h(nom)}</h2>'); M += [f'## {nom}', '']
+        for tk, tn, lst in themes:
+            if not lst: continue
+            H.append(f'<h3 id="{sc}-{tk}">{h(tn)}</h3><ul class="sig">'); M += [f'### {tn}', '']
+            for e in lst:
+                lien = ''
+                if e.get('u'):
+                    lib = "Écouter l'épisode" if sc == 'po' else 'Sur ce sujet dans Soluble(s) : ' + (e.get('ut') or 'écouter')
+                    lien = f'<p><a href="{h(e["u"])}">{h(lib)}</a></p>'
+                H.append(f'<li id="{e["id"]}"><p class="tag {e["pol"]}">{POL_NOMS[e["pol"]]} · {h(e["p"])}</p><p class="big">{h(e["b"])}</p>'
+                         f'<p>{h(e["t"])}</p><p class="ctx">{h(e["c"])}</p><p class="src">Source : {h(e["src"])} · {h(e["w"])}</p>{lien}</li>')
+                M.append(f"- **{e['b']}** {e['t']} — {e['p']}. {e['c']} *({POL_NOMS[e['pol']]} · source : {e['src']}, {e['w']})*"
+                         + ((f" [Écouter l'épisode]({e['u']})" if sc == 'po' else f" [Sur ce sujet dans Soluble(s) : {e.get('ut') or 'écouter'}]({e['u']})") if e.get('u') else ''))
+            H.append('</ul>'); M.append('')
+        H.append('</section>')
+    H.append('<section id="methode"><h2>Méthode et règles</h2><ul>' + ''.join(f'<li>{h(r)}</li>' for r in REGLES) + '</ul>'
+             "<p>Pour citer un fait : « Soluble(s), En direct de la transition, d'après [source], [date] », avec le lien vers cette page.</p></section>")
+    H.append('<section id="contact"><h2>Une erreur, une idée ?</h2><p>Un fait vous semble faux ? <a href="mailto:podcast&#64;csoluble&#46;media?subject=En%20direct%20%C2%B7%20Erreur">Signalez-le</a> en indiquant le fait et votre source : il sera vérifié et corrigé. Une donnée publique, une source ou une solution à montrer ? <a href="mailto:podcast&#64;csoluble&#46;media?subject=En%20direct%20%C2%B7%20Proposition">Proposez-la</a>.</p></section>')
+    H.append('<section id="sources"><h2>Sources utilisées</h2><ul>' + ''.join(f'<li>{h(x)}</li>' for x in sources) + '</ul>'
+             "<p>Chaque fait garde la licence de sa source d'origine (Licence Ouverte, CC BY 4.0, ODbL ou domaine public selon les cas).</p></section>")
+    H.append('<footer><p><a href="https://csoluble.media/">Soluble(s), le podcast des solutions</a> · <a href="mailto:podcast&#64;csoluble&#46;media?subject=En%20direct%20%C2%B7%20Erreur">Signaler une erreur</a> · <a href="mentions.html">Mentions légales et données personnelles</a> · <a href="llms.txt">llms.txt</a> · <a href="data.json">data.json</a></p></footer></div></body></html>')
+    M += ['## Méthode et règles', ''] + [f'- {r}' for r in REGLES] + ['', "Citer : « Soluble(s), En direct de la transition, d'après [source], [date] ».", '',
+          '## Signaler une erreur ou proposer', '', "Un fait vous semble faux, ou vous avez une donnée, une source ou une solution à proposer : écrire à podcast [at] csoluble.media, objet « En direct ».", '',
+          '## Sources utilisées', ''] + [f'- {x}' for x in sources] + ['']
+    L = ["# En direct de la transition (Soluble(s))", '',
+         "> Carte en direct de la transition écologique et sociale : des faits vérifiables, tirés de données publiques ouvertes, sur ce qui avance (vert) et ce qui reste à faire (rouge), en France, en Europe et dans le monde. Mise à jour toutes les 15 minutes. Publiée par Soluble(s), podcast de journalisme de solutions.", '',
+         f"État au {maj} (heure de Paris) : {n} faits. Chaque fait porte sa source et sa date ; il garde la licence de sa source d'origine. Merci de citer « Soluble(s), En direct de la transition » et la source d'origine.", '',
+         "## Lire les données", '',
+         f"- [Tous les faits en Markdown]({SITE_URL}etat.md) : la version la plus simple à lire pour une IA, regroupée par échelle et par thème.",
+         f"- [Version texte accessible]({SITE_URL}etat.html) : la même chose en HTML, avec données structurées schema.org (Dataset).",
+         f"- [Données brutes JSON]({SITE_URL}data.json) : champs id, s (fr, eu, mo, po), th (thème), k (type), pol (go = ça avance, no = reste à faire, info = constat), p (lieu), b (chiffre), t (texte), c (contexte), src (source), w (date de la donnée), u (lien vers un épisode), generated (heure de fabrication), errors (sources momentanément indisponibles).",
+         '', "## Règles éditoriales", ''] + [f'- {r}' for r in REGLES] + ['',
+         "## Soluble(s)", '', "- [Le podcast Soluble(s)](https://csoluble.media/) : des solutions concrètes, épisode par épisode.",
+         "- [Liste des épisodes (CSV)](https://csoluble.media/data/episodes.csv)", '',
+         "## Corrections", '', "Une erreur dans un fait ? Le signaler à podcast [at] csoluble.media, objet « En direct · Erreur », avec la source : il est vérifié et corrigé.", '',
+         "## Optionnel", '', f"- [Sources et licences]({SITE_URL}etat.html#sources)", f"- [Mentions légales et données personnelles]({SITE_URL}mentions.html)", f"- [Méthode]({SITE_URL}etat.html#methode)", '']
+    jour = out['generated'][:10]
+    sitemap = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+               + ''.join(f'<url><loc>{SITE_URL}{u}</loc><lastmod>{jour}</lastmod><changefreq>hourly</changefreq></url>\n' for u in ('', 'etat.html', 'mentions.html'))
+               + '</urlset>\n')
+    robots = f"# Moteurs de recherche et IA bienvenus : ces données sont publiques et sourcées.\nUser-agent: *\nAllow: /\n\nSitemap: {SITE_URL}sitemap.xml\n"
+    for nom, txt in (('etat.html', '\n'.join(H)), ('etat.md', '\n'.join(M)), ('llms.txt', '\n'.join(L)), ('sitemap.xml', sitemap), ('robots.txt', robots)):
+        tmp = os.path.join(SITE, nom + '.tmp')
+        open(tmp, 'w', encoding='utf-8').write(txt)
+        os.replace(tmp, os.path.join(SITE, nom))
+
+def main():
+    L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
+    errors = []
+    os.makedirs(CACHE, exist_ok=True)
+    for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, banquise, gistemp, feux,
+                 artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
+                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio):
+        start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
+        try:
+            part(L)
+            if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
+                json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
+        except Exception as e:
+            del EV[start:]
+            errors.append(f'{part.__name__}: {type(e).__name__} {e}'[:200])
+            # panne passagère : on ressert la dernière récolte si elle a moins de 24 h
+            try:
+                box = json.load(open(last, encoding='utf-8'))
+                if isinstance(box, dict) and dt.datetime.now().timestamp() - box.get('_t', 0) < 24 * 3600:
+                    EV.extend(box['ev'])
+            except (OSError, ValueError, KeyError):
+                pass
+    lier_episodes()
+    per = collections.Counter(e['s'] for e in EV)
+    if per['fr'] < 20 or per['eu'] < 10 or per['mo'] < 10:
+        # on ne remplace pas un bon fichier par un fichier appauvri
+        print('Trop peu de signaux, data.json conservé :', dict(per), errors, file=sys.stderr)
+        sys.exit(1)
+    out = {'errors': [e.split(':')[0] for e in errors], 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'events': EV}
+    tmp = os.path.join(SITE, 'data.json.tmp')
+    json.dump(out, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    os.replace(tmp, os.path.join(SITE, 'data.json'))
+    publier_textes(out)
+    print('OK', dict(per), errors)
+
+if __name__ == '__main__':
+    main()

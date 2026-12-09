@@ -1,0 +1,5 @@
+# Moteurs de recherche et IA bienvenus : ces données sont publiques et sourcées.
+User-agent: *
+Allow: /
+
+Sitemap: https://direct.csoluble.media/sitemap.xml

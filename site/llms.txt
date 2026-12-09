@@ -1,0 +1,35 @@
+# En direct de la transition (Soluble(s))
+
+> Carte en direct de la transition écologique et sociale : des faits vérifiables, tirés de données publiques ouvertes, sur ce qui avance (vert) et ce qui reste à faire (rouge), en France, en Europe et dans le monde. Mise à jour toutes les 15 minutes. Publiée par Soluble(s), podcast de journalisme de solutions.
+
+État au 9 décembre 2026 à 10h37 (heure de Paris) : 490 faits. Chaque fait porte sa source et sa date ; il garde la licence de sa source d'origine. Merci de citer « Soluble(s), En direct de la transition » et la source d'origine.
+
+## Lire les données
+
+- [Tous les faits en Markdown](https://direct.csoluble.media/etat.md) : la version la plus simple à lire pour une IA, regroupée par échelle et par thème.
+- [Version texte accessible](https://direct.csoluble.media/etat.html) : la même chose en HTML, avec données structurées schema.org (Dataset).
+- [Données brutes JSON](https://direct.csoluble.media/data.json) : champs id, s (fr, eu, mo, po), th (thème), k (type), pol (go = ça avance, no = reste à faire, info = constat), p (lieu), b (chiffre), t (texte), c (contexte), src (source), w (date de la donnée), u (lien vers un épisode), generated (heure de fabrication), errors (sources momentanément indisponibles).
+
+## Règles éditoriales
+
+- Chaque fait vient d'une donnée publique, avec sa source et sa date, sans retouche.
+- Vert : ce qui avance. Rouge : ce qui reste à faire. Blanc : un constat. Une carte qui ne montrerait que les progrès ferait de la communication.
+- Un chiffre trop long ou invraisemblable n'est jamais tronqué : le fait est écarté.
+- Espèces menacées jamais montrées ; observations floutées à 10 km, 50 km pour les groupes sensibles.
+- Violences : chiffres nationaux uniquement. Élus : des parts de femmes, aucun nom. Logement : aucune adresse.
+- Aucun cookie ni mesure d'audience sans l'accord du visiteur (Google Analytics, refus aussi simple que l'accord).
+
+## Soluble(s)
+
+- [Le podcast Soluble(s)](https://csoluble.media/) : des solutions concrètes, épisode par épisode.
+- [Liste des épisodes (CSV)](https://csoluble.media/data/episodes.csv)
+
+## Corrections
+
+Une erreur dans un fait ? Le signaler à podcast [at] csoluble.media, objet « En direct · Erreur », avec la source : il est vérifié et corrigé.
+
+## Optionnel
+
+- [Sources et licences](https://direct.csoluble.media/etat.html#sources)
+- [Mentions légales et données personnelles](https://direct.csoluble.media/mentions.html)
+- [Méthode](https://direct.csoluble.media/etat.html#methode)
