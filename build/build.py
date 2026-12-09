@@ -687,20 +687,30 @@ def co2_air(L):
         ctx, 'NOAA GML et Scripps (Lan, Keeling)', f"{day.day} {MOIS[day.month-1]} {day.year}", L['points']['mauna_loa'], pol='no', th='climat')
 
 # ---------------------------------------------------------------- EAU : restrictions sécheresse en vigueur (VigiEau)
-VIGIEAU = 'https://www.data.gouv.fr/api/1/datasets/r/bfba7898-aed3-40ec-aa74-abb73b92a363'
+VIGIEAU = 'https://www.data.gouv.fr/api/1/datasets/r/f425cfa6-ccd1-438e-bb03-9d90ab527851'  # VigiEau, arrêtés de restriction (CSV quotidien, ~13 Mo)
 NIVEAUX = ['vigilance', 'alerte', 'alerte_renforcee', 'crise']
 def secheresse(L):
-    g = json.loads(get(VIGIEAU, timeout=120))
     SRC = 'VigiEau, arrêtés sécheresse en vigueur'
-    def norm(s): return str(s or '').lower().replace(' ', '_').replace('é', 'e')
-    pires = {}
-    for f in g.get('features', []):
-        p = f.get('properties') or {}
-        lvl = next((norm(v) for k, v in p.items() if 'gravit' in k.lower() or k.lower() in ('niveau', 'niveaualerte')), None)
-        dep = next((str(v) for k, v in p.items() if 'departement' in k.lower() and isinstance(v, (str, int))), None)
-        if lvl not in NIVEAUX or not dep: continue
+    def norm(v): return str(v or '').strip().lower().replace(' ', '_').replace('é', 'e')
+    auj = dt.date.today().isoformat()
+    pires, cles = {}, None
+    for r in table(get(VIGIEAU, timeout=120)):
+        k = {str(kk).strip().lower(): vv for kk, vv in r.items() if kk}
+        if cles is None: cles = list(k)
+        col = next((kk for kk in k if 'zones' in kk and 'gravit' in kk), None)
+        if not col: raise ValueError('colonnes inattendues : ' + ','.join(cles)[:170])
+        if norm(k.get('statut')) not in ('publie', 'en_vigueur'): continue
+        d0, d1 = str(k.get('date_debut') or '')[:10], str(k.get('date_fin') or '')[:10]
+        if not d0 or d0 > auj or (d1 and d1 < auj): continue  # arrêté pas encore ou plus en vigueur
+        dep = str(k.get('departement') or '').strip().upper()
         dep = dep.zfill(2) if dep.isdigit() else dep
-        if NIVEAUX.index(lvl) > pires.get(dep, -1): pires[dep] = NIVEAUX.index(lvl)
+        try:
+            niveaux = json.loads(k.get(col) or '[]')
+        except ValueError:
+            niveaux = str(k.get(col)).strip('[]').replace('"', '').split(',')
+        for lvl in map(norm, niveaux if isinstance(niveaux, list) else [niveaux]):
+            if lvl in NIVEAUX and dep and NIVEAUX.index(lvl) > pires.get(dep, -1): pires[dep] = NIVEAUX.index(lvl)
+    if cles is None: raise ValueError('fichier VigiEau vide')
     lab = {0: 'Vigilance', 1: 'Alerte', 2: 'Alerte renforcée', 3: 'Crise'}
     n = collections.Counter(pires.values())
     add('fr', 'secheresse', 'France entière', f"{len(pires)}", "départements ont au moins une zone sous restriction d'eau.",
@@ -709,7 +719,9 @@ def secheresse(L):
     for dep, k in sorted(pires.items(), key=lambda kv: -kv[1]):
         if k < 2 or dep not in L['dep']: continue
         D = L['dep'][dep]
-        add('fr', 'secheresse', D['n'], lab[k], "niveau de restriction d'eau le plus élevé en vigueur dans le département.",
+        big, txt = ('Crise', "niveau de restriction d'eau le plus élevé en vigueur dans le département.") if k == 3 else \
+                   ('Alerte', "renforcée : niveau de restriction d'eau le plus élevé en vigueur dans le département.")  # « Alerte renforcée » dépasse 14 signes
+        add('fr', 'secheresse', D['n'], big, txt,
             "Usages de l'eau limités par arrêté préfectoral : arrosage, lavage, remplissage, irrigation selon le niveau.",
             SRC, "aujourd'hui", D['xy'], th='eau', pol='no')
 
@@ -955,7 +967,8 @@ def catnat(L):
             k = {str(kk).lower().strip().strip('"'): vv for kk, vv in r.items() if kk}
             if exemple is None: exemple = k
             com = next((v for kk, v in k.items() if 'commune' in kk and 'cod' in kk), '')
-            pub = date_any(next((v for kk, v in k.items() if 'pub_jo' in kk), None) or next((v for kk, v in k.items() if 'pub_arr' in kk), None))
+            pub = date_any(next((v for kk, v in k.items() if 'pub' in kk and kk.endswith('jo') and v), None)
+                           or next((v for kk, v in k.items() if 'pub' in kk and 'arr' in kk and v), None))
             lib = next((v for kk, v in k.items() if 'lib_risque' in kk), '') or ''
             if not pub or not com: continue
             ok += 1
@@ -963,7 +976,7 @@ def catnat(L):
             if pub >= since:
                 communes.add(com); deps[dep_of(com)] += 1; risques[lib.strip()] += 1
         if ok < CATNAT_MIN:  # la base compte plus de 250 000 arrêtés : sinon le format a changé, on ne publie pas un faux zéro
-            raise ValueError(f"{name} : {ok}/{lus} lignes lues ; exemple {json.dumps(exemple, ensure_ascii=False)[:160]}")
+            raise ValueError(f"{name} : {ok}/{lus} lignes lues ; colonnes {','.join(exemple or [])[:170]}")
         return {'ytd': ytd, 'n90': len(communes), 'deps': deps, 'risques': risques, 'asof': today.isoformat()}
     c = cached('catnat-v2.json', 24 * 7, fetch)  # nouveau nom : l'ancien cache contenait un faux zéro
     SRC = 'Géorisques, base GASPAR (arrêtés CatNat)'
