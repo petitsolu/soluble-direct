@@ -172,11 +172,12 @@
     if (e.u) {
       const ici = !!episodeDe(e.u); // l'épisode est dans la liste : il s'ouvre ici, sinon sur csoluble.media
       ep.href = e.u; ep.target = ici ? '' : '_blank';
-      ep.textContent = (e.s === 'po' ? "Écouter l'épisode" : 'Sur ce sujet dans Soluble(s) : ' + (e.ut || 'écouter')) + (ici ? '' : ' ↗');
+      ep.textContent = (e.s === 'po' ? (ici ? 'Tous les épisodes et plateformes' : "Écouter l'épisode") : 'Sur ce sujet dans Soluble(s) : ' + (e.ut || 'écouter')) + (ici ? '' : ' ↗');
     }
     $('src').textContent = e.src.endsWith(e.w) ? e.src : e.src + ' · ' + e.w;
     card.classList.remove('swap'); void card.offsetWidth; card.classList.add('swap');
 
+    montrerPod(e);
     svg.style.setProperty('--k', col);
     svg.classList.toggle('whole', e.x === null);
     svg.querySelectorAll('.sh.on').forEach(p => p.classList.remove('on'));
@@ -364,7 +365,7 @@
     lastFocus = document.activeElement; openId = id;
     const s = $(id); s.hidden = false; s.querySelector('.close').focus(); pause();
   }
-  function closeSheet() { if (!openId) return; $(openId).hidden = true; openId = null; if (lastFocus) lastFocus.focus(); }
+  function closeSheet() { if (!openId) return; $(openId).hidden = true; openId = null; if (lastFocus) lastFocus.focus(); if (typeof placerAudio === 'function') { placerAudio(); majEcoute(); } }
   // Adresse assemblée ici plutôt qu'écrite dans la page, pour la cacher aux robots qui collectent les e-mails
   const MAIL = ['podcast', 'csoluble.media'].join('@');
   function mailto(objet, corps) { return 'mailto:' + MAIL + '?subject=' + encodeURIComponent('En direct · ' + objet) + '&body=' + encodeURIComponent(corps); }
@@ -421,7 +422,7 @@
       const body = document.createElement('div'); body.className = 'epi-b'; body.hidden = true;
       if (x.q) { const q = document.createElement('p'); q.textContent = x.q; body.appendChild(q); }
       const slot = document.createElement('div'); slot.className = 'epi-audio';
-      if (x.a) { const go = document.createElement('button'); go.className = 'act'; go.textContent = '▶ Écouter ici'; go.addEventListener('click', () => ecouter(x, slot)); slot.appendChild(go); }
+      if (x.a) { const go = document.createElement('button'); go.className = 'act'; go.textContent = '▶ Écouter ici'; go.addEventListener('click', () => ecouter(x)); slot.appendChild(go); }
       body.appendChild(slot);
       const pl = document.createElement('p'); pl.className = 'plat';
       const liens = [['sp', 'Spotify'], ['ap', 'Apple Podcasts'], ['dz', 'Deezer'], ['yt', 'YouTube']].filter(([k]) => x[k]).map(([k, n]) => lien(x[k], n));
@@ -439,23 +440,45 @@
     const on = ouvrir === undefined ? b.hidden : ouvrir;
     b.hidden = !on; h.setAttribute('aria-expanded', String(on));
   }
+  const pod = $('pod'), podImg = $('podImg'), podPlay = $('podPlay'), podSlot = $('podSlot');
+  let podEp = null;
+  function montrerPod(e) {
+    podEp = e && e.s === 'po' ? episodeDe(e.u) : null;
+    pod.hidden = !podEp; svg.style.visibility = podEp ? 'hidden' : '';
+    if (audio) majEcoute();
+    if (!podEp) return;
+    if (podEp.img) { podImg.src = podEp.img; podImg.hidden = false; } else podImg.hidden = true;
+    placerAudio();
+  }
+  podPlay.addEventListener('click', () => { if (podEp) ecouter(podEp); });
+  $('podAll').addEventListener('click', ev => { ev.preventDefault(); ouvrirEpisodes(podEp && podEp.id); });
+  // le lecteur (un seul à la fois) va là où l'on regarde : liste ouverte, sinon onglet Podcast
+  function placerAudio() {
+    const ici = audioEp && (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(audioEp.id)}"] .epi-audio`)
+                                            : (podEp && podEp.id === audioEp.id ? podSlot : null));
+    if (audio && ici && audio.parentNode !== ici) ici.appendChild(audio);
+    document.querySelectorAll('.epi').forEach(li => { const b = li.querySelector('.epi-audio .act'); if (b) b.hidden = !!(audio && audioEp && li.dataset.id === audioEp.id); });
+    podPlay.hidden = !podEp || !podEp.a || !!(audio && audioEp && podEp.id === audioEp.id);
+  }
   function ouvrirEpisodes(id) {
     construireListe(); openSheet('eps');
     if (!id) return;
     const li = listEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    placerAudio();
     if (li) { deplier(li, true); li.scrollIntoView({block: 'start'}); li.querySelector('.epi-h').focus(); }
   }
-  function ecouter(x, slot) {
-    if (audio) { audio.pause(); audio.remove(); document.querySelectorAll('.epi-audio .act').forEach(b => { b.hidden = false; }); }
+  function ecouter(x) {
+    if (audio) { audio.pause(); audio.remove(); }
     audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = x.a; audioEp = x;
     audio.addEventListener('play', () => { if (playing) pause(); majEcoute(); });
     audio.addEventListener('pause', majEcoute);
     audio.addEventListener('ended', majEcoute);
-    slot.querySelector('.act').hidden = true; slot.appendChild(audio);
+    (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(x.id)}"] .epi-audio`) : podSlot).appendChild(audio);
+    placerAudio();
     audio.play().catch(() => {}); // le lecteur reste affiché si le navigateur refuse la lecture automatique
   }
   function majEcoute() {
-    const on = audio && !audio.ended;
+    const on = audio && !audio.ended && !(podEp && audioEp && podEp.id === audioEp.id && !openId); // déjà visible sur l'onglet Podcast
     listenBtn.hidden = !on;
     if (on) listenBtn.textContent = (audio.paused ? '❚❚ ' : '♪ ') + (audioEp.n ? 'Ép. ' + audioEp.n : 'Épisode') + (audio.paused ? ' en pause' : ' en écoute');
   }
