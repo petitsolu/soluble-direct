@@ -985,6 +985,8 @@ def catnat(L):
     past = [c['ytd'].get(str(a), 0) for a in range(y - 10, y)]
     moy = sum(past) / len(past)
     if not moy: raise ValueError('moyenne décennale nulle : données incohérentes')
+    if now < 0.3 * moy:  # GASPAR est saisi avec retard par les préfectures : un chiffre si bas dit « base incomplète », pas « année calme »
+        raise ValueError('base GASPAR incomplète pour l\'année en cours : ' + ', '.join(f"{a} = {c['ytd'].get(str(a), 0)}" for a in range(y, y - 4, -1)) + f" ; moyenne {round(moy)}")
     add('fr', 'catnat', 'France entière', fr(now), "reconnaissances de catastrophe naturelle publiées depuis le 1er janvier, commune par commune.",
         f"Moyenne des dix années précédentes à la même date : {fr(moy)}. La reconnaissance ouvre l'indemnisation des sinistrés.",
         SRC, f"au {dfr(c['asof'])}", th='climat', pol='info')
@@ -1323,7 +1325,7 @@ def podcast(L):
     for r in rows[:60]:
         n = (r.get('id') or '').replace('ep', '')
         x = {'id': r.get('id'), 'n': n if n.isdigit() else '', 't': (r.get('title') or '')[:160], 'g': (r.get('guest') or '')[:80], 'd': r['date'][:10],
-             'dur': minutes(r.get('duration')), 'q': (r.get('questionprincipale') or r.get('resumeia2lignes') or '').strip()[:220]}
+             'dur': minutes(r.get('duration')), 'th': r.get('_th') or ['societe'], 'q': (r.get('questionprincipale') or r.get('resumeia2lignes') or '').strip()[:220]}
         page = (r.get('link_page') or '').rstrip('/') + '/'
         for cle, v in (('p', page), ('img', r.get('link_image')), ('a', audio.get(page) or audio.get('t:' + cle_titre(r.get('title'))) or audio.get('d:' + r['date'][:10])), ('sp', r.get('link_spotify')),
                        ('ap', r.get('link_apple')), ('dz', r.get('link_deezer')), ('yt', r.get('link_youtube'))):
