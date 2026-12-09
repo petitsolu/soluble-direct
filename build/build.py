@@ -883,6 +883,8 @@ def table(raw):
     head = txt.split('\n', 1)[0]
     sep = max((';', ',', '\t', '|'), key=head.count)  # séparateur le plus fréquent dans l'en-tête
     return csv.DictReader(io.StringIO(txt), delimiter=sep)
+class Incoherent(ValueError):
+    """Données reçues mais invraisemblables : la fiche est retirée, sans ressortir l'ancienne récolte."""
 def date_any(v):
     """Date lue dans les formats rencontrés : 2026-12-09, 09/12/2026, 2026/12/09, 09-12-2026, 20261209, 09/12/26 (+ heure éventuelle)."""
     v = str(v or '').strip().strip('"').split(' ')[0].split('T')[0]
@@ -976,7 +978,7 @@ def catnat(L):
             if pub >= since:
                 communes.add(com); deps[dep_of(com)] += 1; risques[lib.strip()] += 1
         if ok < CATNAT_MIN:  # la base compte plus de 250 000 arrêtés : sinon le format a changé, on ne publie pas un faux zéro
-            raise ValueError(f"{name} : {ok}/{lus} lignes lues ; colonnes {','.join(exemple or [])[:170]}")
+            raise Incoherent(f"{name} : {ok}/{lus} lignes lues ; colonnes {','.join(exemple or [])[:170]}")
         return {'ytd': ytd, 'n90': len(communes), 'deps': deps, 'risques': risques, 'asof': today.isoformat()}
     c = cached('catnat-v2.json', 24 * 7, fetch)  # nouveau nom : l'ancien cache contenait un faux zéro
     SRC = 'Géorisques, base GASPAR (arrêtés CatNat)'
@@ -984,9 +986,9 @@ def catnat(L):
     now = c['ytd'].get(str(y), 0)
     past = [c['ytd'].get(str(a), 0) for a in range(y - 10, y)]
     moy = sum(past) / len(past)
-    if not moy: raise ValueError('moyenne décennale nulle : données incohérentes')
+    if not moy: raise Incoherent('moyenne décennale nulle : données incohérentes')
     if now < 0.3 * moy:  # GASPAR est saisi avec retard par les préfectures : un chiffre si bas dit « base incomplète », pas « année calme »
-        raise ValueError('base GASPAR incomplète pour l\'année en cours : ' + ', '.join(f"{a} = {c['ytd'].get(str(a), 0)}" for a in range(y, y - 4, -1)) + f" ; moyenne {round(moy)}")
+        raise Incoherent('base GASPAR incomplète pour l\'année en cours : ' + ', '.join(f"{a} = {c['ytd'].get(str(a), 0)}" for a in range(y, y - 4, -1)) + f" ; moyenne {round(moy)}")
     add('fr', 'catnat', 'France entière', fr(now), "reconnaissances de catastrophe naturelle publiées depuis le 1er janvier, commune par commune.",
         f"Moyenne des dix années précédentes à la même date : {fr(moy)}. La reconnaissance ouvre l'indemnisation des sinistrés.",
         SRC, f"au {dfr(c['asof'])}", th='climat', pol='info')
@@ -1757,6 +1759,10 @@ def main():
         except Exception as e:
             del EV[start:]
             errors.append(f'{part.__name__}: {type(e).__name__} {e}'[:200])
+            if isinstance(e, Incoherent):  # chiffre invraisemblable : on ne ressert surtout pas l'ancienne fiche
+                try: os.remove(last)
+                except OSError: pass
+                continue
             # panne passagère : on ressert la dernière récolte si elle a moins de 24 h
             try:
                 box = json.load(open(last, encoding='utf-8'))
