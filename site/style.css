@@ -149,12 +149,24 @@ h1.brand{margin:0}
 @media (max-width:420px){.epi-b{padding-left:0}}
 .sheet .close{position:sticky;top:-14px;float:right;margin:-14px -14px 0 0;background:#0b0b0b;z-index:1}
 .epi-t{padding-right:34px}
-/* onglet Podcast : la pochette et le lecteur prennent la place de la carte */
-.pod{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:34px 0 26px}
-.pod[hidden]{display:none}
-.pod img{flex:1 1 auto;min-height:0;max-width:100%;width:auto;height:auto;aspect-ratio:1;object-fit:cover;border:1px solid var(--line)}
-.pod img[hidden]{display:none}
-.pod-b{width:min(100%,460px);display:grid;gap:8px;justify-items:center}
-.pod-b .act[hidden]{display:none}
-.pod-slot{width:100%}.pod-slot audio{width:100%;display:block}
-.pod-n{font-size:12px;color:var(--mute);text-align:center;margin:0}.pod-n a{color:var(--mute)}
+/* onglet Podcast : grille des pochettes, du plus récent au plus ancien */
+.stage.po{grid-template-rows:minmax(0,1fr)}
+.stage.po>.map,.stage.po>.card{display:none}
+.grid{min-height:0;overflow-y:auto;touch-action:pan-y;user-select:text;-webkit-user-select:text;padding:4px 0 16px;overscroll-behavior:contain}
+.grid[hidden]{display:none}
+.grid-h{font-size:13px;color:var(--mute);margin:2px 0 10px}
+.tiles{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media (min-width:600px){.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (min-width:860px){.stage.po{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.tile{display:block;width:100%;text-align:left;color:var(--ink)}
+.tile img,.tile-t{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;border:1px solid var(--line);background:#141414}
+.tile-t{padding:8px;font-size:12px;font-weight:600;overflow:hidden}
+.tile-m{display:block;font-size:11px;color:var(--mute);margin-top:4px}
+.tile.on img,.tile.on .tile-t{outline:3px solid var(--go);outline-offset:-3px}
+.tile.on .tile-m{color:var(--go)}
+.tile:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+.grid-player{position:sticky;top:0;z-index:1;background:var(--bg,#000);padding:0 0 10px;border-bottom:1px solid var(--line);margin-bottom:10px}
+.grid-player[hidden]{display:none}
+.grid-now{display:block;width:100%;text-align:left;font:12px/1.3 "Archivo Black",sans-serif;text-transform:uppercase;color:var(--go);margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#gridSlot audio{width:100%;display:block}
+.grid-n{font-size:12px;color:var(--mute);margin:14px 0 0}.grid-n a{color:var(--mute)}

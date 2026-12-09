@@ -196,6 +196,7 @@
     }
   }
   function tick() {
+    if (scale === 'po') return;
     if (!queue.length) {
       if (roundSize && seenInRound >= roundSize) { endOfRound(); return; }
       queue = buildQueue(); roundSize = queue.length; seenInRound = 0;
@@ -235,13 +236,19 @@
     clearTimeout(timer); playing = false;
     $('play').textContent = '▶'; $('play').setAttribute('aria-label', 'Lecture'); restartTimer();
   }
-  function refreshView() { drawMap(); renderThemes(); queue = []; roundSize = 0; past = []; tick(); if (playing) play(); }
+  function refreshView() {
+    const po = scale === 'po';
+    stage.classList.toggle('po', po); gridEl.hidden = !po;
+    if (po) { pause(); renderThemes(); renderGrid(); if (audio) majEcoute(); return; } // grille : pas de défilement automatique
+    drawMap(); renderThemes(); queue = []; roundSize = 0; past = []; tick(); if (playing) play();
+    if (audio) majEcoute();
+  }
   function setScale(s) {
     scale = s;
     document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === s)));
     refreshView();
   }
-  function setTheme(t) { theme = t; renderThemes(); queue = []; roundSize = 0; past = []; tick(); if (playing) play(); }
+  function setTheme(t) { theme = t; renderThemes(); if (scale === 'po') { renderGrid(); return; } queue = []; roundSize = 0; past = []; tick(); if (playing) play(); }
 
   /* ---------- image à partager : carré 1500 px à la charte Soluble(s) ---------- */
   function wrap(ctx, text, maxW) {
@@ -355,7 +362,7 @@
     }));
   }
   async function refresh() {
-    try { const d = clean(await load('data.json', 2_000_000)); if (d.events.length) { DATA = d; generated = d.generated; freshness(); } }
+    try { const d = clean(await load('data.json', 2_000_000)); if (d.events.length) { DATA = d; generated = d.generated; freshness(); if (scale === 'po' && !openId) renderGrid(); } }
     catch (_) { /* on garde les données déjà chargées */ }
   }
 
@@ -440,26 +447,37 @@
     const on = ouvrir === undefined ? b.hidden : ouvrir;
     b.hidden = !on; h.setAttribute('aria-expanded', String(on));
   }
-  const pod = $('pod'), podImg = $('podImg'), podPlay = $('podPlay'), podSlot = $('podSlot');
-  let podEp = null;
-  function montrerPod(e) {
-    podEp = e && e.s === 'po' ? episodeDe(e.u) : null;
-    pod.hidden = !podEp; svg.style.visibility = podEp ? 'hidden' : '';
-    if (audio) majEcoute();
-    if (!podEp) return;
-    if (podEp.img) { podImg.src = podEp.img; podImg.hidden = false; } else podImg.hidden = true;
+  /* onglet Podcast : grille des pochettes, du plus récent au plus ancien ; le lecteur en tête quand on écoute */
+  const gridEl = $('grid'), gridList = $('gridList'), gridSlot = $('gridSlot'), gridNow = $('gridNow');
+  function renderGrid() {
+    if (!DATA) return;
+    const thDe = new Map(DATA.events.filter(e => e.s === 'po' && e.u).map(e => [norm(e.u), e.th]));
+    const eps = DATA.episodes.filter(x => theme === 'tout' || thDe.get(norm(x.p)) === theme);
+    const par = DATA.events.find(e => e.s === 'po' && e.k === 'parite');
+    $('gridHead').textContent = eps.length + ' épisodes, du plus récent au plus ancien.' + (par && theme === 'tout' ? ' ' + par.b + ' ' + par.t : '');
+    gridList.replaceChildren(...eps.map(x => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.className = 'tile'; b.dataset.id = x.id; b.setAttribute('aria-label', x.t);
+      if (x.img) { const im = document.createElement('img'); im.src = x.img; im.alt = ''; im.loading = 'lazy'; im.width = 300; im.height = 300; im.referrerPolicy = 'no-referrer'; b.appendChild(im); }
+      else { const t = document.createElement('span'); t.className = 'tile-t'; t.textContent = x.t; b.appendChild(t); }
+      const m = document.createElement('span'); m.className = 'tile-m'; m.textContent = [x.n ? 'Ép. ' + x.n : '', dateCourte(x.d)].filter(Boolean).join(' · ');
+      b.appendChild(m); b.addEventListener('click', () => ouvrirEpisodes(x.id));
+      li.appendChild(b); return li;
+    }));
     placerAudio();
   }
-  podPlay.addEventListener('click', () => { if (podEp) ecouter(podEp); });
-  $('podAll').addEventListener('click', ev => { ev.preventDefault(); ouvrirEpisodes(podEp && podEp.id); });
-  // le lecteur (un seul à la fois) va là où l'on regarde : liste ouverte, sinon onglet Podcast
+  function montrerPod() { if (audio) majEcoute(); }
+  // le lecteur (un seul à la fois) va là où l'on regarde : liste ouverte, sinon en tête de la grille
   function placerAudio() {
-    const ici = audioEp && (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(audioEp.id)}"] .epi-audio`)
-                                            : (podEp && podEp.id === audioEp.id ? podSlot : null));
+    const ici = audioEp && (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(audioEp.id)}"] .epi-audio`) : gridSlot);
     if (audio && ici && audio.parentNode !== ici) ici.appendChild(audio);
     document.querySelectorAll('.epi').forEach(li => { const b = li.querySelector('.epi-audio .act'); if (b) b.hidden = !!(audio && audioEp && li.dataset.id === audioEp.id); });
-    podPlay.hidden = !podEp || !podEp.a || !!(audio && audioEp && podEp.id === audioEp.id);
+    const enTete = !!(audio && !audio.ended && audio.parentNode === gridSlot);
+    $('gridPlayer').hidden = !enTete;
+    if (enTete) gridNow.textContent = (audioEp.n ? 'Ép. ' + audioEp.n + ' · ' : '') + audioEp.t;
+    gridList.querySelectorAll('.tile').forEach(t => t.classList.toggle('on', !!(audio && audioEp && t.dataset.id === audioEp.id && !audio.ended)));
   }
+  gridNow.addEventListener('click', () => ouvrirEpisodes(audioEp && audioEp.id));
   function ouvrirEpisodes(id) {
     construireListe(); openSheet('eps');
     if (!id) return;
@@ -472,13 +490,13 @@
     audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none'; audio.src = x.a; audioEp = x;
     audio.addEventListener('play', () => { if (playing) pause(); majEcoute(); });
     audio.addEventListener('pause', majEcoute);
-    audio.addEventListener('ended', majEcoute);
-    (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(x.id)}"] .epi-audio`) : podSlot).appendChild(audio);
+    audio.addEventListener('ended', () => { majEcoute(); placerAudio(); });
+    (openId === 'eps' ? listEl.querySelector(`[data-id="${CSS.escape(x.id)}"] .epi-audio`) : gridSlot).appendChild(audio);
     placerAudio();
     audio.play().catch(() => {}); // le lecteur reste affiché si le navigateur refuse la lecture automatique
   }
   function majEcoute() {
-    const on = audio && !audio.ended && !(podEp && audioEp && podEp.id === audioEp.id && !openId); // déjà visible sur l'onglet Podcast
+    const on = audio && !audio.ended && !(scale === 'po' && !openId); // sur l'onglet Podcast, le lecteur est déjà en tête de la grille
     listenBtn.hidden = !on;
     if (on) listenBtn.textContent = (audio.paused ? '❚❚ ' : '♪ ') + (audioEp.n ? 'Ép. ' + audioEp.n : 'Épisode') + (audio.paused ? ' en pause' : ' en écoute');
   }
@@ -512,7 +530,7 @@
   stage.addEventListener('contextmenu', e => e.preventDefault());
   stage.addEventListener('pointerup', e => {
     const wasHold = holdEnd();
-    if (!g0 || openId) { g0 = null; return; }
+    if (!g0 || openId || scale === 'po') { g0 = null; return; } // onglet Podcast : on fait défiler la grille
     const dx = e.clientX - g0.x, dy = e.clientY - g0.y, dt = Date.now() - g0.t; g0 = null;
     if ((wasHold && Math.max(Math.abs(dx), Math.abs(dy)) < 45) || dt > 1500 || Math.max(Math.abs(dx), Math.abs(dy)) < 45) return;
     const fwd = Math.abs(dy) > Math.abs(dx) ? dy < 0 : dx < 0;
@@ -577,7 +595,8 @@
       if (!g || !SCALES.every(s => g[s] && Array.isArray(g[s].shapes))) throw new Error('geo');
       GEO = g; DATA = clean(d); generated = DATA.generated; freshness();
       const wanted = /^#[0-9a-f]{8}$/.test(location.hash) ? DATA.events.find(e => e.id === location.hash.slice(1)) : null;
-      if (wanted) { // lien partagé : on ouvre directement sur ce signal
+      if (wanted && wanted.s === 'po') { setScale('po'); const x = episodeDe(wanted.u); if (x) ouvrirEpisodes(x.id); }
+      else if (wanted) { // lien partagé : on ouvre directement sur ce signal
         scale = wanted.s;
         document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === scale)));
         drawMap(); renderThemes(); queue = buildQueue().filter(e => e !== wanted); pause(); show(wanted);
