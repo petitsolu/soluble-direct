@@ -869,16 +869,23 @@ def table(raw):
     except UnicodeDecodeError:
         txt = raw.decode('cp1252', errors='replace')
     head = txt.split('\n', 1)[0]
-    sep = ';' if head.count(';') > head.count(',') else ','
+    sep = max((';', ',', '\t', '|'), key=head.count)  # séparateur le plus fréquent dans l'en-tête
     return csv.DictReader(io.StringIO(txt), delimiter=sep)
 def date_any(v):
-    v = str(v or '').strip()[:10]
+    """Date lue dans les formats rencontrés : 2026-12-09, 09/12/2026, 2026/12/09, 09-12-2026, 20261209, 09/12/26 (+ heure éventuelle)."""
+    v = str(v or '').strip().strip('"').split(' ')[0].split('T')[0]
     try:
-        if '/' in v:
-            j, m, a = v.split('/'); return dt.date(int(a), int(m), int(j))
-        return dt.date.fromisoformat(v)
+        if len(v) == 8 and v.isdigit():
+            return dt.date(int(v[:4]), int(v[4:6]), int(v[6:]))
+        for sep in ('/', '-', '.'):
+            if sep in v:
+                a, b, c = v.split(sep)[:3]
+                if len(a) == 4: return dt.date(int(a), int(b), int(c))
+                y = int(c); y += 2000 if y < 50 else 1900 if y < 100 else 0
+                return dt.date(y, int(b), int(a))
     except (ValueError, TypeError):
-        return None
+        pass
+    return None
 def dep_of(code):
     code = str(code or '').zfill(5)
     return code[:3] if code.startswith('97') else code[:2]
@@ -932,29 +939,39 @@ def artificialisation(L):
 
 # ---------------------------------------------------------------- CLIMAT : catastrophes naturelles reconnues (Géorisques, GASPAR)
 GASPAR = 'https://files.georisques.fr/GASPAR/gaspar.zip'
+CATNAT_MIN = 1000  # lignes valides attendues au minimum
 def catnat(L):
     def fetch():
         z = zipfile.ZipFile(io.BytesIO(get(GASPAR, timeout=240, cap=300_000_000)))
-        name = next(n for n in z.namelist() if 'catnat' in n.lower() and n.lower().endswith('.csv'))
+        noms = [n for n in z.namelist() if 'catnat' in n.lower() and '.csv' in n.lower()]
+        if not noms: raise ValueError('pas de fichier catnat dans le zip : ' + ', '.join(z.namelist())[:150])
+        name = max(noms, key=lambda n: z.getinfo(n).file_size)  # le plus gros si plusieurs
         if z.getinfo(name).file_size > 400_000_000: raise ValueError('fichier catnat anormalement gros')
         today = dt.date.today(); since = today - dt.timedelta(days=90)
         ytd, communes, deps, risques = collections.Counter(), set(), collections.Counter(), collections.Counter()
+        lus = ok = 0; exemple = None
         for r in table(z.read(name)):
-            k = {str(kk).lower(): vv for kk, vv in r.items() if kk}
+            lus += 1
+            k = {str(kk).lower().strip().strip('"'): vv for kk, vv in r.items() if kk}
+            if exemple is None: exemple = k
             com = next((v for kk, v in k.items() if 'commune' in kk and 'cod' in kk), '')
             pub = date_any(next((v for kk, v in k.items() if 'pub_jo' in kk), None) or next((v for kk, v in k.items() if 'pub_arr' in kk), None))
             lib = next((v for kk, v in k.items() if 'lib_risque' in kk), '') or ''
             if not pub or not com: continue
+            ok += 1
             if (pub.month, pub.day) <= (today.month, today.day): ytd[str(pub.year)] += 1
             if pub >= since:
                 communes.add(com); deps[dep_of(com)] += 1; risques[lib.strip()] += 1
+        if ok < CATNAT_MIN:  # la base compte plus de 250 000 arrêtés : sinon le format a changé, on ne publie pas un faux zéro
+            raise ValueError(f"{name} : {ok}/{lus} lignes lues ; exemple {json.dumps(exemple, ensure_ascii=False)[:160]}")
         return {'ytd': ytd, 'n90': len(communes), 'deps': deps, 'risques': risques, 'asof': today.isoformat()}
-    c = cached('catnat.json', 24 * 7, fetch)
+    c = cached('catnat-v2.json', 24 * 7, fetch)  # nouveau nom : l'ancien cache contenait un faux zéro
     SRC = 'Géorisques, base GASPAR (arrêtés CatNat)'
     y = dt.date.fromisoformat(c['asof']).year
     now = c['ytd'].get(str(y), 0)
     past = [c['ytd'].get(str(a), 0) for a in range(y - 10, y)]
     moy = sum(past) / len(past)
+    if not moy: raise ValueError('moyenne décennale nulle : données incohérentes')
     add('fr', 'catnat', 'France entière', fr(now), "reconnaissances de catastrophe naturelle publiées depuis le 1er janvier, commune par commune.",
         f"Moyenne des dix années précédentes à la même date : {fr(moy)}. La reconnaissance ouvre l'indemnisation des sinistrés.",
         SRC, f"au {dfr(c['asof'])}", th='climat', pol='info')
@@ -1217,13 +1234,61 @@ MOTS = {  # mots repérés dans le titre, les thèmes et la catégorie d'un épi
     'alimentation': ('alimentation', 'agricult', ' bio ', 'biologique', 'cantine', 'paysan', 'manger', 'ferme'),
 }
 EPI = {}  # thème → épisodes (du plus récent au plus ancien)
+LISTE_EPS = []  # épisodes pour le lecteur de l'onglet Podcast (data.json → « episodes »)
+ACAST_RSS = 'https://feeds.acast.com/public/shows/solubles'
+# Adresses acceptées pour chaque lien d'épisode : tout le reste est écarté (même règle côté navigateur)
+import re as _re
+URL_OK = {
+    'img': _re.compile(r'^https://csoluble\.media/wp-content/uploads/[A-Za-z0-9\-._~/%]+\.(?:webp|jpe?g|png)$', _re.I),
+    'a': _re.compile(r'^https://sphinx\.acast\.com/[A-Za-z0-9\-._~/%]+\.mp3$'),
+    'sp': _re.compile(r'^https://open\.spotify\.com/episode/[A-Za-z0-9]+$'),
+    'ap': _re.compile(r'^https://podcasts\.apple\.com/[A-Za-z0-9\-._~/%?=&]+$'),
+    'dz': _re.compile(r'^https://(?:(?:www\.)?deezer\.com/[A-Za-z0-9\-._~/%?=&]+|link\.deezer\.com/s/[A-Za-z0-9]+)$'),
+    'yt': _re.compile(r'^https://(?:youtu\.be|www\.youtube\.com)/[A-Za-z0-9\-._~/%?=&]+$'),
+    'p': _re.compile(r'^https://csoluble\.media/[A-Za-z0-9\-._~/%]*$')}
+def url_sure(cle, u):
+    u = urllib.parse.quote((u or '').strip(), safe=':/?=&%#-._~')  # accents (Apple) encodés
+    u = u.split('?')[0] if cle in ('sp', 'yt') and 'si=' in u else u  # pas de jeton de suivi dans les liens partagés
+    return u if URL_OK[cle].match(u) else None
+def audio_acast():
+    """Page de l'épisode sur csoluble.media → fichier audio, d'après le flux RSS public d'Acast."""
+    import xml.etree.ElementTree as ET
+    def fetch():
+        root = ET.fromstring(get(ACAST_RSS, timeout=60, cap=20_000_000))
+        m = {}
+        for it in root.iter('item'):
+            enc = it.find('enclosure')
+            if enc is None or not enc.get('url'): continue
+            u = enc.get('url').split('?')[0]
+            m[(it.findtext('link') or '').strip().rstrip('/') + '/'] = u  # par lien (pas toujours la page csoluble.media)
+            m['t:' + cle_titre(it.findtext('title'))] = u                 # et par titre
+            try:  # enfin par jour de publication, seulement s'il n'y a qu'un épisode ce jour-là
+                import email.utils
+                j = 'd:' + email.utils.parsedate_to_datetime(it.findtext('pubDate')).date().isoformat()
+                m[j] = None if j in m else u
+            except (TypeError, ValueError):
+                pass
+        return {k: v for k, v in m.items() if v}
+    return cached('acast-v2.json', 6, fetch)
+def cle_titre(t):
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(t or '').lower())
+    return ''.join(c for c in t if c.isalnum())[:60]
+def minutes(d):
+    try:
+        parts = [int(x) for x in str(d).split(':')]
+        sec = sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
+        return f'{round(sec / 60)} min' if sec else ''
+    except ValueError:
+        return ''
 EPS_TOUS = {}  # identifiant → épisode
 def court(r):
     t = (r.get('seo_title_yoast') or r.get('title') or '').split(' - Avec')[0]
     return t[:70]
 def podcast(L):
-    CH = ('id', 'title', 'date', 'guest', 'category', 'themes', 'link_page', 'seo_title_yoast', 'questionprincipale', 'actionsconcretes', 'resumeia2lignes', 'genre')
-    rows = cached('episodes.json', 6, lambda: [{k: r.get(k) for k in CH} for r in table(get(EPISODES))
+    CH = ('id', 'title', 'date', 'guest', 'category', 'themes', 'link_page', 'seo_title_yoast', 'questionprincipale', 'actionsconcretes', 'resumeia2lignes', 'genre',
+          'duration', 'link_image', 'link_spotify', 'link_apple', 'link_deezer', 'link_youtube')
+    rows = cached('episodes-v2.json', 6, lambda: [{k: r.get(k) for k in CH} for r in table(get(EPISODES))
                                                if (r.get('link_page') or '').startswith('https://csoluble.media/') and (r.get('date') or '')[:4].isdigit()])
     rows.sort(key=lambda r: r['date'], reverse=True)
     EPI.clear(); EPS_TOUS.clear()
@@ -1237,6 +1302,21 @@ def podcast(L):
         r['_th'] = ths
         for t in ths: EPI.setdefault(t, []).append(r)
     SRC = 'Soluble(s), le podcast'
+    try:
+        audio = audio_acast()
+    except Exception as e:  # sans le flux Acast, la liste reste, sans lecture sur place
+        audio = {}; print('Acast :', type(e).__name__, e, file=sys.stderr)
+    LISTE_EPS.clear()
+    for r in rows[:60]:
+        n = (r.get('id') or '').replace('ep', '')
+        x = {'id': r.get('id'), 'n': n if n.isdigit() else '', 't': (r.get('title') or '')[:160], 'g': (r.get('guest') or '')[:80], 'd': r['date'][:10],
+             'dur': minutes(r.get('duration')), 'q': (r.get('questionprincipale') or r.get('resumeia2lignes') or '').strip()[:220]}
+        page = (r.get('link_page') or '').rstrip('/') + '/'
+        for cle, v in (('p', page), ('img', r.get('link_image')), ('a', audio.get(page) or audio.get('t:' + cle_titre(r.get('title'))) or audio.get('d:' + r['date'][:10])), ('sp', r.get('link_spotify')),
+                       ('ap', r.get('link_apple')), ('dz', r.get('link_deezer')), ('yt', r.get('link_youtube'))):
+            u = url_sure(cle, v)
+            if u: x[cle] = u
+        if x.get('p') and x['t']: LISTE_EPS.append(x)
     for r in rows[:60]:
         q = (r.get('questionprincipale') or r.get('resumeia2lignes') or court(r)).strip()
         a = (r.get('actionsconcretes') or '').strip()
@@ -1382,7 +1462,7 @@ REGLES = ["Chaque fait vient d'une donnée publique, avec sa source et sa date, 
           "Un chiffre trop long ou invraisemblable n'est jamais tronqué : le fait est écarté.",
           "Espèces menacées jamais montrées ; observations floutées à 10 km, 50 km pour les groupes sensibles.",
           "Violences : chiffres nationaux uniquement. Élus : des parts de femmes, aucun nom. Logement : aucune adresse.",
-          "Aucun cookie ni mesure d'audience sans l'accord du visiteur (Google Analytics, refus aussi simple que l'accord)."]
+          "Aucun cookie sans un geste du visiteur : Google Analytics seulement s'il l'accepte (refus aussi simple que l'accord), Acast seulement s'il lance l'écoute d'un épisode."]
 TETE = """<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -1416,6 +1496,128 @@ TETE = """<!DOCTYPE html>
 <p class="meta">Mis à jour le <time datetime="{gen}">{maj}</time> (heure de Paris). Nouvelle mise à jour toutes les 15 minutes. Une publication de <a href="https://csoluble.media/">Soluble(s)</a>, le podcast des solutions.</p>
 <nav aria-label="Sommaire"><ul>"""
 
+# Pages par thème : une adresse stable par sujet, pour les recherches (« sécheresse en direct », « parité élus chiffres »…)
+LIB_THEMES = {
+    'energie': ('Transition énergétique', "l'électricité, les renouvelables, le biométhane et les nouvelles installations"),
+    'eau': ('Eau et sécheresse', "les rivières, les nappes phréatiques et les restrictions d'eau"),
+    'climat': ('Climat', "les températures, le CO2, la banquise, les feux et les catastrophes naturelles"),
+    'territoires': ('Territoires et sols', "l'artificialisation des sols, les plans climat et les forêts"),
+    'logement': ('Logement et rénovation', "les diagnostics énergétiques des logements et les passoires thermiques"),
+    'reemploi': ('Réemploi et réparation', "la réparation, le réemploi et l'économie circulaire"),
+    'vivant': ('Biodiversité', "les espèces observées et les atlas de biodiversité des communes"),
+    'mobilite': ('Mobilité durable', "le vélo, le train, la voiture électrique et la recharge"),
+    'alimentation': ('Alimentation et agriculture bio', "l'agriculture biologique et ses surfaces"),
+    'egalite': ('Égalité femmes-hommes', "la place des femmes parmi les élus et dans les parlements"),
+    'violences': ('Violences : chiffres et aides', "les violences enregistrées et les places d'hébergement, avec les numéros d'aide"),
+    'societe': ('Société', "l'intérêt du public pour la transition et la vie démocratique")}
+PAGE = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{titre}</title>
+<meta name="description" content="{desc}">
+<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
+<link rel="canonical" href="{canon}">
+<link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Soluble(s)">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:title" content="{titre}">
+<meta property="og:description" content="{desc}">
+<meta property="og:url" content="{canon}">
+<meta property="og:image" content="{url}og.png">
+<meta property="article:modified_time" content="{gen}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="author" content="Simon Icard, Soluble(s)">
+<link rel="stylesheet" href="../etat.css">
+<script type="application/ld+json">{ld}</script>
+</head>
+<body><div class="wrap">
+<p><a href="../">← La carte en direct</a> · <a href="../etat.html">Tous les faits</a></p>
+"""
+PIED = ('<footer><p><a href="https://csoluble.media/">Soluble(s), le podcast des solutions</a> · '
+        '<a href="mailto:podcast&#64;csoluble&#46;media?subject=En%20direct%20%C2%B7%20Erreur">Signaler une erreur</a> · '
+        '<a href="../mentions.html">Mentions légales et données personnelles</a> · <a href="../llms.txt">llms.txt</a></p></footer></div></body></html>')
+def publier_pages(out, pages_th, maj, h):
+    ev, gen = out['events'], out['generated']
+    def ld_txt(x): return json.dumps(x, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
+    def fil(nom, url): return {'@type': 'BreadcrumbList', 'itemListElement': [
+        {'@type': 'ListItem', 'position': 1, 'name': 'En direct de la transition', 'item': SITE_URL},
+        {'@type': 'ListItem', 'position': 2, 'name': nom, 'item': url}]}
+    def ecrire(dossier, txt):
+        d = os.path.join(SITE, dossier); os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, 'index.html.tmp'); open(tmp, 'w', encoding='utf-8').write(txt); os.replace(tmp, os.path.join(d, 'index.html'))
+    autres = lambda moi: '<nav aria-label="Autres thèmes"><p class="meta">Autres thèmes : ' + ' · '.join(
+        f'<a href="../{tk}/">{h(LIB_THEMES[tk][0])}</a>' for tk, _ in pages_th if tk != moi) + ' · <a href="../podcast/">Les épisodes</a></p></nav>'
+    for tk, _ in pages_th:
+        lib, sujet = LIB_THEMES[tk]
+        url = f'{SITE_URL}{tk}/'
+        lst = [e for e in ev if e['th'] == tk and e['s'] != 'po']
+        titre = f"{lib} : les chiffres en direct, en France et dans le monde · Soluble(s)"
+        desc = (f"{len(lst)} faits vérifiables sur {sujet}, tirés de données publiques et mis à jour toutes les 15 minutes : "
+                f"ce qui avance, ce qui reste à faire. Mise à jour : {maj}.")
+        ld = {'@context': 'https://schema.org', '@graph': [
+            {'@type': 'WebPage', '@id': url, 'url': url, 'name': titre, 'description': desc, 'inLanguage': 'fr-FR', 'dateModified': gen,
+             'isPartOf': {'@id': SITE_URL + '#site'}, 'about': lib, 'breadcrumb': fil(lib, url),
+             'author': {'@id': 'https://csoluble.media/simon-icard/#person'}, 'publisher': {'@id': 'https://csoluble.media/#org'}},
+            {'@type': 'Dataset', 'name': f'{lib} : faits sourcés en direct', 'description': desc, 'url': url, 'dateModified': gen,
+             'inLanguage': 'fr-FR', 'isAccessibleForFree': True, 'keywords': [lib, 'transition écologique', 'données publiques', 'en direct'],
+             'creator': {'@type': 'Organization', '@id': 'https://csoluble.media/#org', 'name': 'Soluble(s)', 'url': 'https://csoluble.media/'},
+             'isBasedOn': sorted({e['src'] for e in lst})[:30], 'isPartOf': {'@id': SITE_URL + '#donnees'},
+             'distribution': [{'@type': 'DataDownload', 'encodingFormat': 'application/json', 'contentUrl': SITE_URL + 'data.json'}]}]}
+        H = [PAGE.format(titre=h(titre), desc=h(desc), canon=url, url=SITE_URL, gen=gen, ld=ld_txt(ld)),
+             f'<h1>{h(lib)}, <em>en direct</em></h1>',
+             f'<p class="lead">{len(lst)} faits vérifiables sur {h(sujet)}, tirés de données publiques. En vert ce qui avance, en rouge ce qui reste à faire.</p>',
+             f'<p class="meta">Mis à jour le <time datetime="{gen}">{maj}</time> (heure de Paris), toutes les 15 minutes. Une publication de <a href="https://csoluble.media/">Soluble(s)</a>.</p>',
+             autres(tk)]
+        for sc, nom in ECHELLES[:3]:
+            l2 = [e for e in lst if e['s'] == sc]
+            if not l2: continue
+            H.append(f'<section id="{sc}"><h2>{h(nom)}</h2><ul class="sig">')
+            for e in l2:
+                lien = f'<p><a href="{h(e["u"])}">Sur ce sujet dans Soluble(s) : {h(e.get("ut") or "écouter")}</a></p>' if e.get('u') else ''
+                H.append(f'<li id="{e["id"]}"><p class="tag {e["pol"]}">{POL_NOMS[e["pol"]]} · {h(e["p"])}</p><p class="big">{h(e["b"])}</p>'
+                         f'<p>{h(e["t"])}</p><p class="ctx">{h(e["c"])}</p><p class="src">Source : {h(e["src"])} · {h(e["w"])}</p>{lien}</li>')
+            H.append('</ul></section>')
+        eps = EPI.get(tk, [])[:6]
+        if eps:
+            H.append('<section id="podcast"><h2>Pour aller vers les solutions</h2><ul class="sig">' + ''.join(
+                f'<li><p><a href="{h(r["link_page"])}">{h(r.get("title") or "")}</a></p><p class="src">Soluble(s) · {dfr(r["date"])}</p></li>' for r in eps) + '</ul></section>')
+        H.append(PIED)
+        ecrire(tk, '\n'.join(H))
+    # page des épisodes : un sommaire qui renvoie vers les pages de csoluble.media (les pages de référence)
+    url = SITE_URL + 'podcast/'
+    titre = "Soluble(s), le podcast des solutions : tous les derniers épisodes · En direct de la transition"
+    desc = (f"Les {len(LISTE_EPS)} derniers épisodes de Soluble(s), le podcast de journalisme de solutions de Simon Icard : "
+            "une question, des solutions concrètes, à écouter sur Spotify, Apple Podcasts, Deezer ou YouTube.")
+    ld = {'@context': 'https://schema.org', '@graph': [
+        {'@type': 'CollectionPage', '@id': url, 'url': url, 'name': titre, 'description': desc, 'inLanguage': 'fr-FR', 'dateModified': gen,
+         'isPartOf': {'@id': SITE_URL + '#site'}, 'breadcrumb': fil('Les épisodes', url),
+         'mainEntity': {'@type': 'ItemList', 'itemListElement': [
+             {'@type': 'ListItem', 'position': i + 1, 'item': {'@type': 'PodcastEpisode', 'url': x['p'], 'name': x['t'], 'datePublished': x['d'],
+                                                              **({'episodeNumber': int(x['n'])} if x['n'] else {}),
+                                                              'partOfSeries': {'@type': 'PodcastSeries', 'name': 'Soluble(s)', 'url': 'https://csoluble.media/'}}}
+             for i, x in enumerate(LISTE_EPS)]}}]}
+    plat = [('sp', 'Spotify'), ('ap', 'Apple Podcasts'), ('dz', 'Deezer'), ('yt', 'YouTube')]
+    H = [PAGE.format(titre=h(titre), desc=h(desc), canon=url, url=SITE_URL, gen=gen, ld=ld_txt(ld)),
+         '<h1>Soluble(s), <em>le podcast</em></h1>',
+         '<p class="lead">Une question, des solutions concrètes, des actions à portée de main. Les derniers épisodes, avec leurs liens d\'écoute.</p>',
+         '<p class="meta">S\'abonner : <a href="https://podcasts.apple.com/fr/podcast/soluble-s/id1640003869">Apple Podcasts</a> · '
+         '<a href="https://open.spotify.com/show/11CYdR9d0vEWmaD5DHZsaH">Spotify</a> · <a href="https://deezer.com/show/4512867">Deezer</a> · '
+         '<a href="https://www.youtube.com/@podcastsoluble.s">YouTube</a> · <a href="https://csoluble.media/link">toutes les plateformes</a></p>',
+         autres(''), '<ul class="sig">']
+    for x in LISTE_EPS:
+        meta = ' · '.join(v for v in ((f"Épisode {x['n']}" if x['n'] else ''), dfr(x['d']), x['dur'], x['g']) if v)
+        liens = ' · '.join(f'<a href="{h(x[k])}">{n}</a>' for k, n in plat if x.get(k))
+        H.append(f'<li><p class="tag go">{h(meta)}</p><p><a href="{h(x["p"])}"><strong>{h(x["t"])}</strong></a></p>'
+                 + (f'<p class="ctx">{h(x["q"])}</p>' if x['q'] else '') + (f'<p class="src">Écouter sur : {liens}</p>' if liens else '') + '</li>')
+    H += ['</ul>', PIED]
+    ecrire('podcast', '\n'.join(H))
+
 def publier_textes(out):
     import html
     h = html.escape
@@ -1444,6 +1646,9 @@ def publier_textes(out):
     ld_txt = json.dumps(ld, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
     H = [TETE.format(titre=h(titre), desc=h(desc), url=SITE_URL, gen=out['generated'], ld=ld_txt, n=n, n_ep=n_ep, maj=maj)]
     H += [f'<li><a href="#{sc}">{h(nom)}</a></li>' for sc, nom, _ in groupes] + ['<li><a href="#methode">Méthode</a></li><li><a href="#sources">Sources</a></li></ul></nav>']
+    pages_th = [(tk, tn) for tk, tn in NOMS_THEMES if sum(e['th'] == tk and e['s'] != 'po' for e in ev) >= 2]
+    H.append('<nav aria-label="Par thème"><p class="meta">Par thème : ' + ' · '.join(f'<a href="{tk}/">{h(LIB_THEMES[tk][0])}</a>' for tk, _ in pages_th)
+             + ' · <a href="podcast/">Les épisodes du podcast</a></p></nav>')
     M = ["# L'état de la transition, en direct (Soluble(s))", '', f"{n} faits vérifiables tirés de données publiques. Mis à jour le {maj} (heure de Paris), toutes les 15 minutes.",
          f"Carte interactive : {SITE_URL} · Données brutes : {SITE_URL}data.json", '']
     for sc, nom, themes in groupes:
@@ -1478,15 +1683,20 @@ def publier_textes(out):
          "## Lire les données", '',
          f"- [Tous les faits en Markdown]({SITE_URL}etat.md) : la version la plus simple à lire pour une IA, regroupée par échelle et par thème.",
          f"- [Version texte accessible]({SITE_URL}etat.html) : la même chose en HTML, avec données structurées schema.org (Dataset).",
-         f"- [Données brutes JSON]({SITE_URL}data.json) : champs id, s (fr, eu, mo, po), th (thème), k (type), pol (go = ça avance, no = reste à faire, info = constat), p (lieu), b (chiffre), t (texte), c (contexte), src (source), w (date de la donnée), u (lien vers un épisode), generated (heure de fabrication), errors (sources momentanément indisponibles).",
+         f"- [Données brutes JSON]({SITE_URL}data.json) : champs id, s (fr, eu, mo, po), th (thème), k (type), pol (go = ça avance, no = reste à faire, info = constat), p (lieu), b (chiffre), t (texte), c (contexte), src (source), w (date de la donnée), u (lien vers un épisode), generated (heure de fabrication), errors (sources momentanément indisponibles), diag (raison technique de chaque panne).",
          '', "## Règles éditoriales", ''] + [f'- {r}' for r in REGLES] + ['',
          "## Soluble(s)", '', "- [Le podcast Soluble(s)](https://csoluble.media/) : des solutions concrètes, épisode par épisode.",
          "- [Liste des épisodes (CSV)](https://csoluble.media/data/episodes.csv)", '',
          "## Corrections", '', "Une erreur dans un fait ? Le signaler à podcast [at] csoluble.media, objet « En direct · Erreur », avec la source : il est vérifié et corrigé.", '',
          "## Optionnel", '', f"- [Sources et licences]({SITE_URL}etat.html#sources)", f"- [Mentions légales et données personnelles]({SITE_URL}mentions.html)", f"- [Méthode]({SITE_URL}etat.html#methode)", '']
+    i = L.index('## Optionnel')  # la section « Optionnel » reste la dernière (convention llms.txt)
+    L[i:i] = ['## Par thème', ''] + [f"- [{LIB_THEMES[tk][0]}]({SITE_URL}{tk}/) : {LIB_THEMES[tk][1]}" for tk, _ in pages_th] + [
+        f"- [Les épisodes du podcast Soluble(s)]({SITE_URL}podcast/) : titres, dates, durées, liens d'écoute", '']
+    publier_pages(out, pages_th, maj, h)
     jour = out['generated'][:10]
     sitemap = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-               + ''.join(f'<url><loc>{SITE_URL}{u}</loc><lastmod>{jour}</lastmod><changefreq>hourly</changefreq></url>\n' for u in ('', 'etat.html', 'mentions.html'))
+               + ''.join(f'<url><loc>{SITE_URL}{u}</loc><lastmod>{jour}</lastmod><changefreq>hourly</changefreq></url>\n'
+                         for u in ['', 'etat.html'] + [f'{tk}/' for tk, _ in pages_th] + ['podcast/', 'mentions.html'])
                + '</urlset>\n')
     robots = f"# Moteurs de recherche et IA bienvenus : ces données sont publiques et sourcées.\nUser-agent: *\nAllow: /\n\nSitemap: {SITE_URL}sitemap.xml\n"
     for nom, txt in (('etat.html', '\n'.join(H)), ('etat.md', '\n'.join(M)), ('llms.txt', '\n'.join(L)), ('sitemap.xml', sitemap), ('robots.txt', robots)):
@@ -1522,7 +1732,7 @@ def main():
         # on ne remplace pas un bon fichier par un fichier appauvri
         print('Trop peu de signaux, data.json conservé :', dict(per), errors, file=sys.stderr)
         sys.exit(1)
-    out = {'errors': [e.split(':')[0] for e in errors], 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'events': EV}
+    out = {'errors': [e.split(':')[0] for e in errors], 'diag': errors, 'episodes': LISTE_EPS, 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'events': EV}
     tmp = os.path.join(SITE, 'data.json.tmp')
     json.dump(out, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
     os.replace(tmp, os.path.join(SITE, 'data.json'))
