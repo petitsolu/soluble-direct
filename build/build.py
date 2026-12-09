@@ -1633,6 +1633,29 @@ def publier_pages(out, pages_th, maj, h):
     H += ['</ul>', PIED]
     ecrire('podcast', '\n'.join(H))
 
+def publier_widget(out):
+    """widget.json (~15 Ko) pour l'encadré des pages épisodes de csoluble.media :
+    pour chaque épisode, son thème ; pour chaque thème, un fait national du moment et l'adresse de sa page."""
+    nat = ('France entière', 'France hexagonale', 'France')
+    faits = {}
+    for tk, _ in NOMS_THEMES:
+        if tk == 'violences': continue  # pas de chiffre de violences dans un encadré promotionnel
+        lst = [e for e in out['events'] if e['th'] == tk and e['s'] == 'fr' and len(e['b']) + len(e['t']) < 120]
+        lst.sort(key=lambda e: (e['p'] not in nat, e['k'] in ('lecture', 'micro')))  # national d'abord ; Wikipédia en dernier recours
+        if lst:
+            e = lst[0]
+            faits[tk] = {'lib': LIB_THEMES[tk][0], 'b': e['b'], 't': e['t'], 'p': e['p'], 'pol': e['pol'], 'src': e['src'][:80],
+                         'u': f'{SITE_URL}{tk}/'}
+    eps = {}
+    for r in EPS_TOUS.values():
+        chemin = urllib.parse.urlparse(r.get('link_page') or '').path.rstrip('/') + '/'
+        th = next((t for t in (r.get('_th') or []) if t in faits), None)
+        if chemin != '/' and th: eps[chemin] = th
+    w = {'generated': out['generated'], 'ep': eps, 'th': faits}
+    tmp = os.path.join(SITE, 'widget.json.tmp')
+    json.dump(w, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    os.replace(tmp, os.path.join(SITE, 'widget.json'))
+
 def publier_textes(out):
     import html
     h = html.escape
@@ -1752,6 +1775,7 @@ def main():
     json.dump(out, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
     os.replace(tmp, os.path.join(SITE, 'data.json'))
     publier_textes(out)
+    publier_widget(out)
     print('OK', dict(per), errors)
 
 if __name__ == '__main__':
