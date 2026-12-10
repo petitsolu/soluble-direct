@@ -31,6 +31,13 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--go);outline-offset:
 .live i{width:7px;height:7px;border-radius:50%;background:#fff;animation:blink 1.6s infinite}
 @keyframes blink{50%{opacity:.2}}
 .info{font:600 13px/1 Archivo,sans-serif;text-transform:uppercase;min-height:44px;padding:0 6px;color:var(--mute)}
+.acts{display:flex;align-items:center;gap:10px;flex:none}
+.recap{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+.recap:hover,.recap:focus-visible{color:#fff}
+.recap-d{white-space:pre}
+.recap-m{display:none}
+@media (max-width:599px){.acts .recap{display:none}.map .recap-m{display:inline-flex;align-items:center;position:absolute;right:6px;bottom:-14px;min-height:44px;padding:0 4px;font:600 12px/1 Archivo,sans-serif;text-transform:uppercase;color:var(--mute);text-decoration:none;white-space:nowrap}}
+@media (max-width:360px){.map .recap-m .recap-d{display:none}}
 
 .tabs{display:flex;gap:18px;padding:4px 10px 0;border-bottom:1px solid var(--line)}
 .tabs button{font:14px/1 "Archivo Black",sans-serif;text-transform:uppercase;min-height:44px;color:var(--mute);border-bottom:3px solid transparent;margin-bottom:-1px}

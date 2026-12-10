@@ -13,6 +13,7 @@
 <link rel="canonical" href="https://direct.csoluble.media/">
 <link rel="alternate" type="text/markdown" href="etat.md" title="Tous les signaux en texte (Markdown)">
 <link rel="alternate" type="application/json" href="data.json" title="Données brutes">
+<link rel="alternate" type="application/rss+xml" href="jour/rss.xml" title="Le récap du soir · Soluble(s)">
 <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="icon-192.png" sizes="192x192" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -71,7 +72,10 @@
 <div class="app">
   <header class="bar">
     <h1 class="brand"><a class="home" href="https://csoluble.media/" target="_blank" rel="noopener noreferrer" title="Le podcast Soluble(s)"><img class="wordmark" src="logo-solubles.png" width="161" height="24" alt="Soluble(s)"></a> <span class="live"><i></i>En direct</span><span class="vh"> de la transition écologique</span></h1>
-    <button class="info" id="openInfo" aria-haspopup="dialog" aria-controls="sheet">Sources</button>
+    <div class="acts">
+      <a class="info recap" id="recapLien" href="jour/" title="Les faits marquants du jour, sur une page">Récap<span class="recap-d"> du soir</span></a>
+      <button class="info" id="openInfo" aria-haspopup="dialog" aria-controls="sheet">Sources</button>
+    </div>
   </header>
 
   <nav class="tabs" aria-label="Échelle">
@@ -86,6 +90,7 @@
     <figure class="map">
       <svg id="map" role="img" aria-label="Carte des signaux"></svg>
       <figcaption id="fresh">Chargement…</figcaption>
+      <a class="recap-m" href="jour/" title="Les faits marquants du jour, sur une page">Récap<span class="recap-d"> du soir</span>&nbsp;→</a>
       <button class="listen" id="listen" hidden></button>
     </figure>
 

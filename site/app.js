@@ -8,7 +8,7 @@
     atlas: 'Biodiversité locale', ecoute: 'Violences', lecture: 'Wikipédia',
     borne: 'Recharge', voiture: 'Voiture électrique',
     micro: 'Épisode', parite: 'Parité', champ: 'Agriculture bio',
-    covoit: 'Covoiturage', crue: 'Crues', air: "Qualité de l'air", cantine: 'Cantines', salaire: 'Égalité au travail', ecowatt: 'Écowatt', vigilance: 'Vigilance météo'};
+    covoit: 'Covoiturage', crue: 'Crues', air: "Qualité de l'air", cantine: 'Cantines', salaire: 'Égalité au travail', ecowatt: 'Écowatt', vigilance: 'Vigilance météo', pesticide: 'Pesticides', pollen: 'Pollens'};
   const THEMES = [['tout', 'Tout'], ['energie', 'Énergie'], ['eau', 'Eau'], ['air', 'Air'], ['climat', 'Climat'], ['territoires', 'Territoires'], ['logement', 'Logement'], ['reemploi', 'Réemploi'], ['vivant', 'Vivant'], ['mobilite', 'Mobilité'], ['alimentation', 'Alimentation'], ['egalite', 'Égalité'], ['violences', 'Violences'], ['societe', 'Société']];
   const POL = {go: 'Ça avance', no: 'Reste à faire', info: 'Constat'};
   const COLOR = {go: '#C1FF72', no: '#ED1D50', info: '#FFFFFF'};
@@ -50,6 +50,10 @@
     ['covoiturage', 'Registre de preuve de covoiturage (tableau de bord des mobilités durables)', 'https://www.data.gouv.fr/datasets/69b9892671a02fb27d4bd716/', 'ODbL'],
     ['Vigicrues', 'Vigicrues, vigilance crues', 'https://www.vigicrues.gouv.fr/', 'Licence Ouverte 2.0'],
     ['ATMO', "Atmo France et observatoires régionaux, indice ATMO de la qualité de l'air", 'https://www.data.gouv.fr/datasets/6149925a2ff0ab6cebdd6fe8/', 'ODbL'],
+    ['indice pollen', 'Atmo France et observatoires régionaux, indice pollen communal', 'https://www.atmo-france.org/', 'ODbL'],
+    ['BNVD', "BNVD, ventes de produits phytopharmaceutiques (Hub'Eau, OFB et BRGM)", 'https://hubeau.eaufrance.fr/page/api-vente-achat-phyto', 'Licence Ouverte 2.0'],
+    ['Onde', "OFB, Observatoire national des étiages Onde (Hub'Eau)", 'https://hubeau.eaufrance.fr/page/api-ecoulement', 'Licence Ouverte 2.0'],
+    ['Global Forest Watch', 'Global Forest Watch, alertes intégrées de perte de forêt (UMD/GLAD, WUR)', 'https://www.globalforestwatch.org/', 'CC BY 4.0'],
     ['ma cantine', 'ma cantine, cantines et objectifs EGalim', 'https://www.data.gouv.fr/datasets/685a99a9e3d7d24940dcda3f/', 'Licence Ouverte 2.0'],
     ['Egapro', "Index de l'égalité professionnelle (Egapro)", 'https://egapro.travail.gouv.fr/', 'données publiques'],
     ['Ember', 'Ember, données mensuelles sur l’électricité', 'https://ember-energy.org/data/monthly-electricity-data/', 'CC BY 4.0'],
@@ -395,6 +399,13 @@
     $('mailProp').href = mailto('Proposition', 'Ma proposition (donnée publique, source, solution à montrer) :\n');
   }
   $('openInfo').addEventListener('click', () => { majContact(); openSheet('sheet'); });
+  // Lien « Récap » : on affiche la date du dernier récap s'il est récent (sinon « du soir »)
+  fetch('jour/recap.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
+    const d = j && j.ok && /^\d{4}-\d{2}-\d{2}$/.test(j.date || '') ? new Date(j.date + 'T12:00:00') : null;
+    if (!d || Date.now() - d > 2.5 * 864e5) return;
+    const txt = ' du ' + d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    document.querySelectorAll('.recap-d').forEach(s => { s.textContent = txt; });
+  }).catch(() => {});
   document.querySelectorAll('.close').forEach(b => b.addEventListener('click', closeSheet));
   document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', e => { if (e.target === s) closeSheet(); }));
   $('copyText').addEventListener('click', e => copy($('shotText').textContent, e.currentTarget));
