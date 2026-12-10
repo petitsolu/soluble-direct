@@ -40,11 +40,12 @@ jobs:
       - name: Fabriquer data.json
         run: python3 -I build/build.py
         env:
-          # Facultatif : clés gratuites RTE (Écowatt) et Météo-France (vigilance), rangées dans
-          # Settings > Secrets and variables > Actions. Sans elles, ces deux fiches sont simplement absentes.
+          # Facultatif : clés gratuites RTE (Écowatt), Météo-France (vigilance) et Global Forest Watch (forêts),
+          # rangées dans Settings > Secrets and variables > Actions. Sans elles, ces fiches sont simplement absentes.
           RTE_ID: ${{ secrets.RTE_ID }}
           RTE_SECRET: ${{ secrets.RTE_SECRET }}
           METEOFRANCE_KEY: ${{ secrets.METEOFRANCE_KEY }}
+          GFW_KEY: ${{ secrets.GFW_KEY }}
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
