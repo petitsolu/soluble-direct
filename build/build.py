@@ -1999,15 +1999,22 @@ ECOWATT = {0: ('Vert +', 'go', "Électricité très peu carbonée : bon moment p
            1: ('Vert', 'go', "Pas de tension sur le réseau électrique."),
            2: ('Orange', 'no', "Réseau tendu : décaler le lave-linge, le four ou la recharge, baisser un peu le chauffage."),
            3: ('Rouge', 'no', "Réseau très tendu : des coupures sont possibles si la consommation ne baisse pas.")}
-def ecowatt(L):
-    ident, secret = os.environ.get('RTE_ID', '').strip(), os.environ.get('RTE_SECRET', '').strip()
-    if not ident or not secret: return  # clé RTE pas encore créée : la source est simplement absente
-    import base64
-    def fetch():
+_RTE_JETON = {}
+def rte_jeton(ident, secret):
+    """Jeton OAuth du portail Data RTE, gardé pendant le passage (une seule demande pour toutes les API RTE)."""
+    if 'tok' not in _RTE_JETON:
+        import base64
         auth = base64.b64encode(f'{ident}:{secret}'.encode()).decode()
         req = urllib.request.Request(RTE_TOKEN, data=b'', method='POST', headers={'Authorization': 'Basic ' + auth, 'User-Agent': UA,
                                                                                     'Content-Type': 'application/x-www-form-urlencoded'})
-        with urllib.request.urlopen(req, timeout=60) as r: tok = json.loads(r.read(100_000))['access_token']
+        with urllib.request.urlopen(req, timeout=60) as r: _RTE_JETON['tok'] = json.loads(r.read(100_000))['access_token']
+    return _RTE_JETON['tok']
+
+def ecowatt(L):
+    ident, secret = os.environ.get('RTE_ID', '').strip(), os.environ.get('RTE_SECRET', '').strip()
+    if not ident or not secret: return  # clé RTE pas encore créée : la source est simplement absente
+    def fetch():
+        tok = rte_jeton(ident, secret)
         err = None
         for v in ('v5', 'v4'):
             try:
@@ -2027,6 +2034,51 @@ def ecowatt(L):
     suite = ', '.join(f"{ECOWATT.get(int(num(j.get('dvalue'))), ('?',))[0].lower()} le {dfr(j['jour'][:10])}" for j in jours[1:4] if j.get('jour'))
     add('fr', 'ecowatt', 'France', nom, f"Signal Écowatt du jour. {sens}",
         (plage.strip() + ' ' if plage else '') + (f"Ensuite : {suite}." if suite else ''), SRC, dfr(j0.get('jour', '')[:10]), th='energie', pol=pol)
+
+# ---------------------------------------------------------------- ÉNERGIE : prévisions de production solaire et éolienne pour demain (RTE, Generation Forecast)
+RTE_PREVI = 'https://digital.iservices.rte-france.com/open_api/generation_forecast/v3/forecasts'
+PREVI = {'SOLAR': ('soleil', 'solaire'), 'WIND_ONSHORE': ('vent à terre', 'eolien'), 'WIND_OFFSHORE': ('vent en mer', 'eolien')}
+def previsions(L):
+    ident, secret = os.environ.get('RTE_ID', '').strip(), os.environ.get('RTE_SECRET', '').strip()
+    if not ident or not secret: return
+    now = to_paris(dt.datetime.now(dt.timezone.utc).isoformat())
+    demain = (now + dt.timedelta(days=1)).date()
+    off = now.strftime('%z'); off = off[:3] + ':' + off[3:]
+    def fetch():
+        tok = rte_jeton(ident, secret); out = {}
+        for prod in PREVI:
+            q = urllib.parse.urlencode({'production_type': prod, 'type': 'D-1',
+                                        'start_date': f"{now.date().isoformat()}T00:00:00{off}",
+                                        'end_date': f"{(now.date() + dt.timedelta(days=2)).isoformat()}T00:00:00{off}"})
+            req = urllib.request.Request(f'{RTE_PREVI}?{q}', headers={'Authorization': 'Bearer ' + tok, 'User-Agent': UA})
+            with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read(5_000_000))
+            vals = []
+            for f in d.get('forecasts') or []:
+                for v in f.get('values') or []:
+                    if v.get('start_date') and v.get('value') is not None: vals.append([v['start_date'], num(v['value'])])
+            out[prod] = vals
+        return out
+    c = cached('previsions-rte.json', 3, fetch)
+    SRC = 'RTE, prévisions de production (Generation Forecast)'
+    def pic(prod):
+        vs = [(v, t) for t, v in c.get(prod, []) if to_paris(t).date() == demain]
+        return max(vs) if vs else None
+    sol = pic('SOLAR')
+    if not sol and not pic('WIND_ONSHORE'):
+        raise ValueError(f"prévisions RTE : rien pour demain ({sum(len(v) for v in c.values())} valeurs reçues)")
+    jour_d = f"{'1er' if demain.day == 1 else demain.day} {MOIS_LONG[demain.month - 1]}"
+    if sol and sol[0] > 0:
+        v, t = sol
+        if not 0 < v < 80000: raise Incoherent(f'prévision solaire {v} MW')
+        add('fr', 'solaire', 'France', fr(v / 1000, 1) + ' GW', f"de solaire attendus demain vers {hh(t)}, au plus fort : le bon moment pour lancer lave-linge, lave-vaisselle ou recharge.",
+            f"Prévision de RTE pour le {jour_d}. Décaler ses usages vers ces heures soulage le réseau aux heures de pointe, le matin et le soir.",
+            SRC, f"prévision pour le {jour_d}", th='energie', pol='go')
+    vent = [p for p in (pic('WIND_ONSHORE'), pic('WIND_OFFSHORE')) if p]
+    if vent:
+        v = sum(p[0] for p in vent); t = vent[0][1]
+        if not 0 <= v < 80000: raise Incoherent(f'prévision éolienne {v} MW')
+        add('fr', 'eolien', 'France', fr(v / 1000, 1) + ' GW', f"d'éolien attendus demain au plus fort, vers {hh(t)}.",
+            f"Prévision de RTE pour le {jour_d}, éolien terrestre et en mer.", SRC, f"prévision pour le {jour_d}", th='energie', pol='go' if v >= 5000 else 'info')
 
 # ---------------------------------------------------------------- CLIMAT : vigilance météo du jour (Météo-France) — clé gratuite, facultative
 MF_VIGI = 'https://public-api.meteofrance.fr/public/DPVigilance/v1/cartevigilance/encours'
@@ -2101,7 +2153,7 @@ def phrase(e, court=False):
         s = f"{e['p']} : {s[0].lower() + s[1:] if s[1:2].islower() else s}"
     return s if not court or len(s) <= 140 else ''
 
-def choisir_jour(ev, today):
+def choisir_jour(ev, today, hier=()):
     """5 faits : un chiffre du jour (vert), puis autant de rouge que de vert, et un constat. Frais d'abord, thèmes variés."""
     j1, j2 = jour(today.isoformat() + 'T12:00:00+00:00'), dfr(today.isoformat())
     frais = lambda e: e['w'].startswith(j1) or j2 in e['w']
@@ -2110,7 +2162,9 @@ def choisir_jour(ev, today):
     rnd = random.Random(today.toordinal())
     rnd.shuffle(ok)
     # priorité : frais, puis national (France, Union européenne, Monde), puis le reste ; le mélange du jour départage
-    rang = lambda e: (0 if frais(e) else 1, 0 if (e['p'] in NATION or e['s'] != 'fr' and e['p'] in ('Monde', 'Union européenne')) else 1)
+    # les types de faits déjà montrés la veille passent après les autres : les sujets tournent d'un soir à l'autre
+    rang = lambda e: (1 if e['k'] in hier else 0, 0 if frais(e) else 1,
+                      0 if (e['p'] in NATION or e['s'] != 'fr' and e['p'] in ('Monde', 'Union européenne')) else 1)
     ok.sort(key=rang)
     pris, themes = [], set()
     def prendre(pol, n, echelles=('fr', 'eu', 'mo')):
@@ -2246,16 +2300,18 @@ def publier_jour(out):
     ev = [e for e in out['events']]
     now = to_paris(out['generated'])
     today = now.date()
-    faits = choisir_jour(ev, today)
+    chemin = os.path.join(CACHE, 'jours.json')
+    try: hist = json.load(open(chemin, encoding='utf-8'))
+    except (OSError, ValueError): hist = {}
+    veille = [d for d in sorted(hist) if d < today.isoformat()]
+    hier = {f.get('k') for f in hist[veille[-1]]['faits']} if veille else set()
+    faits = choisir_jour(ev, today, hier)
     date_long = f"{'1er' if today.day == 1 else today.day} {MOIS_LONG[today.month - 1]}"
     url_j = f"{SITE_URL}jour/{today.isoformat()}/"
     pannes = len(out.get('errors') or [])
     ok = len(faits) >= 3 and any(e['pol'] == 'go' for e in faits) and any(e['pol'] == 'no' for e in faits) and pannes <= 6
     posts = posts_jour(faits, url_j, date_long) if ok else {}
     # mémoire des jours passés : dans le cache (persistant d'un passage à l'autre)
-    chemin = os.path.join(CACHE, 'jours.json')
-    try: hist = json.load(open(chemin, encoding='utf-8'))
-    except (OSError, ValueError): hist = {}
     garder = ('id', 'th', 'pol', 's', 'k', 'p', 'b', 't', 'c', 'src', 'w', 'u', 'ut')
     if faits:
         hist[today.isoformat()] = {'faits': [{k: e.get(k) for k in garder} for e in faits], 'gen': out['generated']}
@@ -2359,11 +2415,11 @@ def main():
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
                  bornes, voitures, ev_monde, elues, parlements, agriculture_bio,
-                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, vigilance_meteo):
+                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
         try:
             part(L)
-            if len(EV) == start and part not in (ecowatt, vigilance_meteo):  # aucune panne mais aucun fait : à surveiller
+            if len(EV) == start and part not in (ecowatt, previsions, vigilance_meteo):  # aucune panne mais aucun fait : à surveiller
                 vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
