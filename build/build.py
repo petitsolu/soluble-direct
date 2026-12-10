@@ -151,16 +151,16 @@ def france(L):
         r = max(rows, key=lambda r: num(r['tco_solaire']))
         if num(r['tco_solaire']) >= 4:
             add('fr', 'solaire', name, f"{fr(num(r['tco_solaire']))} %",
-                f"À {hh(r['date_heure'])}, le soleil couvrait {fr(num(r['tco_solaire']))} % de la consommation de la région.",
-                f"{fr(num(r['solaire']))} MW à ce moment-là. La nuit, zéro.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+                f"À {hh(r['date_heure'])}, le soleil couvrait {fr(num(r['tco_solaire']))} % de la consommation d'électricité de la région.",
+                f"{fr(num(r['solaire']))} MW d'électricité solaire à ce moment-là. La nuit, zéro.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
         r = max(rows, key=lambda r: num(r['tco_eolien']))
         if num(r['tco_eolien']) >= 4:
             add('fr', 'eolien', name, f"{fr(num(r['tco_eolien']))} %",
-                f"Pic du vent sur 24 h, à {hh(r['date_heure'])} : {fr(num(r['tco_eolien']))} % des besoins de la région.",
-                f"{fr(num(r['eolien']))} MW. Au plus calme : {fr(min(num(x['eolien']) for x in rows))} MW.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
+                f"Pic du vent sur 24 h, à {hh(r['date_heure'])} : {fr(num(r['tco_eolien']))} % des besoins en électricité de la région.",
+                f"{fr(num(r['eolien']))} MW d'électricité éolienne. Au plus calme : {fr(min(num(x['eolien']) for x in rows))} MW.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
         if num(last['tco_hydraulique']) >= 10:
             add('fr', 'eau', name, f"{fr(num(last['tco_hydraulique']))} %",
-                f"Barrages et rivières couvrent {fr(num(last['tco_hydraulique']))} % de la consommation régionale en ce moment.",
+                f"Barrages et rivières couvrent {fr(num(last['tco_hydraulique']))} % de la consommation d'électricité de la région en ce moment.",
                 f"{fr(num(last['hydraulique']))} MW d'hydraulique.", SRC, f"{jour(last['date_heure'])}, {hh(last['date_heure'])}", xy, hl)
         r = max(rows, key=lambda r: num(r['destockage_batterie']))
         if num(r['destockage_batterie']) >= 10:
@@ -177,7 +177,7 @@ def france(L):
         r = max(rows, key=lambda r: num(r['tco_thermique']))
         if num(r['tco_thermique']) >= 12:
             add('fr', 'ecart', name, f"{fr(num(r['tco_thermique']))} %",
-                f"À {hh(r['date_heure'])}, les centrales fossiles couvraient cette part des besoins de la région.",
+                f"À {hh(r['date_heure'])}, les centrales fossiles couvraient cette part des besoins en électricité de la région.",
                 "Surtout du gaz : la part du mix qui émet du CO₂.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
 
     nat = sorted([r for r in odre('eco2mix-national-tr', f'date_heure>="{since}"') if r.get('consommation')], key=lambda r: r['date_heure'])
@@ -185,19 +185,19 @@ def france(L):
         SRC = 'RTE éCO2mix national, temps réel'
         N = nat[-1]; co2 = [num(r['taux_co2']) for r in nat if r.get('taux_co2')]
         add('fr', 'sobriete', 'France entière', f"{fr(num(N['taux_co2']))} g",
-            "de CO₂ par kWh produit en France, en ce moment.",
+            "de CO₂ par kWh d'électricité produit en France, en ce moment.",
             f"Sur 24 h : de {fr(min(co2))} à {fr(max(co2))} g.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
         r = max(nat, key=lambda r: num(r['solaire']))
         if num(r['solaire']) > 0:
             add('fr', 'solaire', 'France entière', f"{fr(num(r['solaire']))} MW",
-                f"Pic solaire des dernières 24 h, à {hh(r['date_heure'])}.",
-                f"{fr(num(r['solaire'])/num(r['consommation'])*100)} % de la consommation du moment.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}")
+                f"d'électricité solaire au plus fort des dernières 24 h, à {hh(r['date_heure'])}.",
+                f"{fr(num(r['solaire'])/num(r['consommation'])*100)} % de la consommation d'électricité du moment.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}")
         if num(N['ech_physiques']) < 0:
             add('fr', 'sobriete', 'France entière', f"{fr(-num(N['ech_physiques']))} MW",
-                "exportés vers les pays voisins en ce moment.", "La France produit plus qu'elle ne consomme.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
+                "d'électricité exportés vers les pays voisins en ce moment.", "La France produit plus qu'elle ne consomme.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
         fos = (num(N['gaz']) + num(N['fioul']) + num(N['charbon'])) / num(N['consommation']) * 100
         add('fr', 'ecart', 'France entière', f"{fr(fos)} %",
-            "de la consommation française vient encore du gaz, du fioul et du charbon.",
+            "de l'électricité consommée en France vient encore du gaz, du fioul et du charbon.",
             f"Gaz {fr(num(N['gaz']))} MW, fioul {fr(num(N['fioul']))} MW, charbon {fr(num(N['charbon']))} MW.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
     enr = sorted(odre('part-enr-intensite-ges-conso-tr', f'date_heure_utc>="{since}"'), key=lambda r: r['date_heure_utc'])
     if enr:
@@ -221,7 +221,7 @@ def france(L):
             'commune,codeinseecommune,departement,region,filiere,puismaxinstallee,datemiseenservice_date,nominstallation'))
     SRC = 'Registre national des installations (Enedis, RTE)'
     LAB = {'Solaire': ('solaire', 'Centrale solaire'), 'Eolien': ('eolien', 'Parc éolien'),
-           'Hydraulique': ('eau', 'Centrale hydraulique'), 'Bioénergies': ('bio', 'Unité bioénergie'),
+           'Hydraulique': ('eau', 'Centrale hydraulique'), 'Bioénergies': ('bio', 'Centrale biomasse ou biogaz'),
            'Stockage non hydraulique': ('stockage', 'Batteries')}
     for fil, n in [('Eolien', 40), ('Hydraulique', 6), ('Bioénergies', 6), ('Stockage non hydraulique', 18), ('Solaire', 60)]:
         xs = sorted([x for x in inst if x.get('filiere') == fil and x.get('codeinseecommune') in L['com']], key=lambda x: -num(x['puismaxinstallee']))
@@ -244,7 +244,7 @@ def france(L):
         k, lab = LAB[fil]
         add('fr', k, 'France entière', f"{fr(mw/1000)} MW",
             {'solaire': 'de solaire raccordés', 'eolien': "d'éolien raccordés", 'eau': "d'hydraulique raccordés",
-             'bio': 'de bioénergies raccordés', 'stockage': 'de batteries raccordées'}[k] + f" en {year} (installations de plus de 500 kW).",
+             'bio': 'de bioénergies raccordés', 'stockage': 'de batteries raccordées'}[k] + f" au réseau électrique en {year} (installations de plus de 500 kW).",
             f"{cnt[fil]} installations recensées" + (f", jusqu'au {dfr(last)}." if last else '.'), SRC, str(year))
 
 # ---------------------------------------------------------------- EUROPE et MONDE
@@ -2129,7 +2129,7 @@ def previsions(L):
     if sol and sol[0] > 0:
         v, t = sol
         if not 0 < v < 80000: raise Incoherent(f'prévision solaire {v} MW')
-        add('fr', 'solaire', 'France', fr(v / 1000, 1) + ' GW', f"de solaire attendus demain vers {hh(t)}, au plus fort : le bon moment pour lancer lave-linge, lave-vaisselle ou recharge.",
+        add('fr', 'solaire', 'France', fr(v / 1000, 1) + ' GW', f"d'électricité solaire attendus demain vers {hh(t)}, au plus fort : le bon moment pour lancer lave-linge, lave-vaisselle ou recharge.",
             f"Prévision de RTE pour le {jour_d}. Décaler ses usages vers ces heures soulage le réseau aux heures de pointe, le matin et le soir.",
             SRC, f"prévision pour le {jour_d}", th='energie', pol='go')
     vent = [p for p in (pic('WIND_ONSHORE'), pic('WIND_OFFSHORE')) if p]
@@ -2137,7 +2137,7 @@ def previsions(L):
         v = sum(p[0] for p in vent); t = vent[0][1]
         if not 0 <= v < 80000: raise Incoherent(f'prévision éolienne {v} MW')
         h_ = hh(t); h_ = 'minuit' if h_ in ('0h', '0h00') else h_
-        add('fr', 'eolien', 'France', fr(v / 1000, 1) + ' GW', f"d'éolien attendus demain au plus fort, vers {h_}.",
+        add('fr', 'eolien', 'France', fr(v / 1000, 1) + ' GW', f"d'électricité éolienne attendus demain au plus fort, vers {h_}.",
             f"Prévision de RTE pour le {jour_d}, éolien terrestre et en mer.", SRC, f"prévision pour le {jour_d}", th='energie', pol='go' if v >= 5000 else 'info')
 
 # ---------------------------------------------------------------- CLIMAT : vigilance météo du jour (Météo-France) — clé gratuite, facultative
