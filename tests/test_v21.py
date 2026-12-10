@@ -108,3 +108,19 @@ os.environ.update(METEOFRANCE_KEY='k', RTE_ID='i', RTE_SECRET='s')
 n = run(B.vigilance_meteo); assert n[0]['b'] == '2' and {e['p'] for e in n[1:]} == {'Gironde', 'Finistère'}, n
 n = run(B.ecowatt); assert n[0]['b'] == 'Vert' and '11h à 16h' in n[0]['c'], n
 print('OK clés')
+
+# --- récap du soir : page, archives, RSS et posts dans les limites de chaque réseau
+B.SITE = tempfile.mkdtemp()
+open(os.path.join(B.SITE, 'sitemap.xml'), 'w').write('<urlset></urlset>'); open(os.path.join(B.SITE, 'llms.txt'), 'w').write('# x\n\n## Optionnel\n')
+B.EV.append(dict(B.EV[0], id='zz', pol='go', th='energie', k='enr', p='France', b='32 %', t="de l'électricité vient des renouvelables.", w=B.jour(dt.datetime.now(dt.timezone.utc).isoformat())))
+out = {'events': [e for e in B.EV], 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'errors': []}
+B.publier_jour(out)
+r = json.load(open(os.path.join(B.SITE, 'jour', 'recap.json'), encoding='utf-8'))
+assert r['ok'], r
+url = r['url']
+assert len(r['posts']['x']) - len(url) + 23 + sum(1 for ch in r['posts']['x'] if ord(ch) >= 0x1F000) <= 280
+assert len(r['posts']['bluesky']) <= 300 and len(r['posts']['threads']) <= 500
+assert '🟢' in r['posts']['x'] and '🔴' in r['posts']['x'], r['posts']['x']
+assert os.path.exists(os.path.join(B.SITE, 'jour', r['date'], 'index.html')) and '/jour/' in open(os.path.join(B.SITE, 'sitemap.xml')).read()
+for k, v in r['posts'].items(): print('---', k, len(v)); print(v)
+print('OK récap')
