@@ -70,6 +70,7 @@ tests/               tests des sources sur fichiers d'exemple
 | Index de l'égalité professionnelle (Egapro, ministère du Travail) | données publiques |
 | Ember, données mensuelles sur l'électricité | CC BY 4.0 |
 | RTE, Écowatt (si la clé RTE est installée) | conditions du portail Data RTE |
+| Météo-France, vigilance météorologique (si la clé Météo-France est installée) | Licence Ouverte 2.0 |
 | SDES, tableau de bord des mobilités durables (voitures, vélo) | ODbL (vélo : © contributeurs OpenStreetMap) |
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
 | Our World in Data (Ember, Global Carbon Project, AIE) | CC BY 4.0 |
