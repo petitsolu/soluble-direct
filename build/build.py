@@ -1535,13 +1535,22 @@ def deforestation(L):
     def somme(d0, d1):
         sql = ("SELECT iso, SUM(alert_area__ha) AS ha FROM data WHERE gfw_integrated_alerts__date >= '%s' AND gfw_integrated_alerts__date <= '%s' "
                "AND gfw_integrated_alerts__confidence IN ('high', 'highest') AND is__umd_regional_primary_forest_2001 = true GROUP BY iso") % (d0, d1)
-        req = urllib.request.Request(GFW + urllib.parse.urlencode({'sql': sql}), headers={'x-api-key': cle, 'User-Agent': UA, 'Accept': 'application/json'})
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r: d = json.loads(r.read(5_000_000))
-        except urllib.error.HTTPError as e:  # on garde le message du serveur pour comprendre la panne
-            try: msg = json.loads(e.read(2000)).get('message', '')
-            except Exception: msg = ''
-            raise ConnectionError(f"Global Forest Watch HTTP {e.code} : {str(msg)[:160]}") from None
+        import hashlib
+        empreinte = hashlib.sha256(cle.encode()).hexdigest()[:8]  # pour reconnaître la clé sans jamais l'afficher
+        d, msg, code = None, '', 0
+        for url, entetes in ((GFW + urllib.parse.urlencode({'sql': sql}), {'x-api-key': cle}),
+                             (GFW + urllib.parse.urlencode({'sql': sql, 'x-api-key': cle}), {})):  # l'API accepte aussi la clé en paramètre
+            req = urllib.request.Request(url, headers={**entetes, 'User-Agent': UA, 'Accept': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r: d = json.loads(r.read(5_000_000))
+                break
+            except urllib.error.HTTPError as e:  # on garde le message du serveur pour comprendre la panne
+                code = e.code
+                try: msg = json.loads(e.read(2000)).get('message', '')
+                except Exception: msg = ''
+                if e.code != 403: break
+        if d is None:
+            raise ConnectionError(f"Global Forest Watch HTTP {code} (clé {empreinte}) : {str(msg)[:120]}")
         return {x['iso']: num(x.get('ha')) for x in d.get('data') or [] if x.get('iso')}
     def fetch():
         un_an = lambda d: d.replace(year=d.year - 1) if not (d.month == 2 and d.day == 29) else d.replace(year=d.year - 1, day=28)
