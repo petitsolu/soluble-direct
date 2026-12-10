@@ -3,7 +3,8 @@
 
 Lancé toutes les 15 minutes par GitHub Actions. Bibliothèque standard
 uniquement (aucune dépendance à installer). Aucune clé, sauf une, facultative :
-la clé gratuite RTE pour Écowatt (secrets GitHub RTE_ID et RTE_SECRET), jamais écrite dans le dépôt.
+les clés gratuites RTE (Écowatt : secrets GitHub RTE_ID et RTE_SECRET) et Météo-France (vigilance :
+secret METEOFRANCE_KEY), jamais écrites dans le dépôt.
 
 Sources :
   - RTE éCO2mix national et régional, temps réel (ODRÉ, Licence Ouverte 2.0)
@@ -21,7 +22,7 @@ OWID_E = 'https://raw.githubusercontent.com/owid/energy-data/master/owid-energy-
 OWID_C = 'https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv'
 MAX_BYTES = 40_000_000          # garde-fou : on refuse une réponse anormalement grosse
 UA = 'csoluble-direct/1.0 (+https://csoluble.media)'
-KINDS = {'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
+KINDS = {'vigilance', 'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
 THEMES = {'air', 'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
 POLS = {'go', 'no', 'info'}
 
@@ -1363,7 +1364,7 @@ LIENS = [('secheresse', 'fr', ['ep129', 'ep58']), ('nappe', 'fr', ['ep129', 'ep5
          ('co2', 'fr eu mo', ['ep48']), ('voiture', 'fr eu mo', ['ep122', 'ep16']), ('borne', 'fr', ['ep122']),
          ('train', 'fr eu', ['ep3']), ('solaire', 'fr', ['ep8']), ('eolien', 'fr', ['ep8']),
          ('enr', 'fr', ['ep8', 'ep59']), ('sobriete', 'fr', ['ep8']), ('atlas', 'fr', ['ep69']), ('espece', 'fr', ['ep69']), ('champ', 'fr', ['ep88', 'ep125']),
-         ('air', 'fr', ['ep117']), ('crue', 'fr', ['ep95', 'ep112']), ('ecowatt', 'fr', ['ep8', 'ep59'])]
+         ('air', 'fr', ['ep117']), ('crue', 'fr', ['ep95', 'ep112']), ('ecowatt', 'fr', ['ep8', 'ep59']), ('vigilance', 'fr', ['ep95', 'ep112'])]
 def lier_episodes():
     """Ajoute « Sur ce sujet dans Soluble(s) » aux signaux qui ont un épisode précis (liste LIENS)."""
     par_id = {r.get('id'): r for eps in EPI.values() for r in eps}
@@ -1530,7 +1531,7 @@ LIB_THEMES = {
     'energie': ('Transition énergétique', "l'électricité, les renouvelables, le biométhane, les nouvelles installations et le signal Écowatt"),
     'eau': ('Eau, sécheresse et crues', "les rivières, les nappes phréatiques, les restrictions d'eau et la vigilance crues"),
     'air': ("Qualité de l'air", "l'indice ATMO du jour dans les communes et les polluants en cause"),
-    'climat': ('Climat', "les températures, le CO2, la banquise, les feux et les catastrophes naturelles"),
+    'climat': ('Climat', "les températures, le CO2, la banquise, les feux, les catastrophes naturelles et la vigilance météo"),
     'territoires': ('Territoires et sols', "l'artificialisation des sols, les plans climat et les forêts"),
     'logement': ('Logement et rénovation', "les diagnostics énergétiques des logements et les passoires thermiques"),
     'reemploi': ('Réemploi et réparation', "la réparation, le réemploi et l'économie circulaire"),
@@ -1936,19 +1937,34 @@ def ember_mois(L):
     def fetch():
         rows = stream_csv(EMBER_MOIS, cap=900_000_000)
         cols = {k.lower().strip(): k for k in (rows.fieldnames or [])}
-        def col(*noms):
+        def col(*noms, contient=None):
             for n in noms:
                 if n in cols: return cols[n]
-            raise ValueError(f'Ember : colonnes inattendues {list(cols)[:20]}')
-        A, D, V, U, X = col('area', 'country', 'entity'), col('date'), col('variable'), col('unit'), col('value')
-        out = {}
+            if contient:
+                for k, v in cols.items():
+                    if all(m in k for m in contient): return v
+            return None
+        # Format « large » d'Ember (relevé le 10 déc. 2026) : une ligne par zone, mois et filière
+        A, D, F = col('area', 'country', 'entity'), col('date'), col('electricity source', 'variable')
+        PART = col('share of generation (%)', contient=('share', '%'))
+        TWH = col('generation (twh)', contient=('generation', 'twh'))
+        if not (A and D and F and (PART or TWH)):
+            raise ValueError('Ember : colonnes inattendues ' + ', '.join(cols))
+        out, twh = {}, {}
         for r in rows:
-            if r.get(U) != '%' or r.get(V) not in ('Renewables', 'Clean', 'Solar', 'Wind'): continue
-            d = str(r.get(D) or '')[:7]
-            if len(d) == 7: out.setdefault(r.get(A) or '?', {}).setdefault(d, {})[r[V]] = round(num(r.get(X)), 1)
-        # on ne garde que les 14 derniers mois de chaque pays : de quoi comparer à l'an passé
+            f, d, a = r.get(F) or '', str(r.get(D) or '')[:7], r.get(A) or '?'
+            if len(d) != 7: continue
+            if PART and f in ('Renewables', 'Clean', 'Solar', 'Wind') and str(r.get(PART) or '').strip():
+                out.setdefault(a, {}).setdefault(d, {})[f] = round(num(r.get(PART)), 1)
+            elif not PART and TWH and (f in ('Renewables', 'Clean', 'Solar', 'Wind') or 'total' in f.lower()):
+                twh.setdefault(a, {}).setdefault(d, {})['Total' if 'total' in f.lower() else f] = num(r.get(TWH))
+        for a, m in twh.items():  # pas de colonne de part : on la calcule à partir des TWh
+            for d, v in m.items():
+                if v.get('Total'):
+                    out.setdefault(a, {})[d] = {k: round(x / v['Total'] * 100, 1) for k, x in v.items() if k != 'Total'}
+        # on ne garde que les 14 derniers mois de chaque zone : de quoi comparer à l'an passé
         return {a: dict(sorted(m.items())[-14:]) for a, m in out.items()}
-    c = cached('ember-mois.json', 24 * 7, fetch)
+    c = cached('ember-mois-v2.json', 24 * 7, fetch)
     if 'World' not in c: raise ValueError(f'Ember : pas de ligne « World » ({len(c)} zones)')
     SRC = 'Ember, données mensuelles sur l’électricité'
     def mois(d): y, m = d.split('-'); return f"{MOIS_LONG[int(m) - 1]} {y}"
@@ -2011,6 +2027,51 @@ def ecowatt(L):
     add('fr', 'ecowatt', 'France', nom, f"Signal Écowatt du jour. {sens}",
         (plage.strip() + ' ' if plage else '') + (f"Ensuite : {suite}." if suite else ''), SRC, dfr(j0.get('jour', '')[:10]), th='energie', pol=pol)
 
+# ---------------------------------------------------------------- CLIMAT : vigilance météo du jour (Météo-France) — clé gratuite, facultative
+MF_VIGI = 'https://public-api.meteofrance.fr/public/DPVigilance/v1/cartevigilance/encours'
+MF_PHENO = {1: 'vent violent', 2: 'pluie-inondation', 3: 'orages', 4: 'crues', 5: 'neige-verglas', 6: 'canicule',
+            7: 'grand froid', 8: 'avalanches', 9: 'vagues-submersion'}
+MF_COUL = {3: 'Orange', 4: 'Rouge'}
+def vigilance_meteo(L):
+    cle = os.environ.get('METEOFRANCE_KEY', '').strip()
+    if not cle: return  # clé Météo-France pas encore créée : la source est simplement absente
+    def fetch():
+        req = urllib.request.Request(MF_VIGI, headers={'apikey': cle, 'User-Agent': UA, 'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=60) as r: return json.loads(r.read(5_000_000))
+    d = cached('vigilance-meteo.json', 0.5, fetch)
+    periods = ((d.get('product') or {}).get('periods')) or []
+    j = next((p for p in periods if str(p.get('echeance', '')).upper() == 'J'), periods[0] if periods else None)
+    if not j: raise ValueError(f"vigilance : format inattendu {list(d)[:5]}")
+    doms = (j.get('timelaps') or {}).get('domain_ids') or []
+    if len(doms) < 50: raise Incoherent(f'vigilance : {len(doms)} départements seulement')
+    SRC = 'Météo-France, vigilance météorologique'
+    debut = j.get('begin_validity_time') or ''
+    w = dfr(debut[:10]) if len(debut) >= 10 else "aujourd'hui"
+    par_dep = {}
+    for dm in doms:
+        code = str(dm.get('domain_id') or '')
+        dep = code[:3] if code.startswith('97') else code[:2]  # départements côtiers : « 3310 » = Gironde, bord de mer
+        if dep not in L['dep']: continue
+        for ph in dm.get('phenomenon_items') or []:
+            c = int(num(ph.get('phenomenon_max_color_id')))
+            if c >= 2: par_dep.setdefault(dep, {})[int(num(ph.get('phenomenon_id')))] = max(c, par_dep.get(dep, {}).get(int(num(ph.get('phenomenon_id'))), 0))
+    forts = {dep: ph for dep, ph in par_dep.items() if max(ph.values()) >= 3}
+    jaunes = len(par_dep) - len(forts)
+    if not forts:
+        add('fr', 'vigilance', 'France', 'Aucun', "département en vigilance météo orange ou rouge aujourd'hui.",
+            (f"{jaunes} département{'s' if jaunes > 1 else ''} en vigilance jaune. " if jaunes else 'Tout le pays est au vert. ')
+            + "Carte mise à jour au moins deux fois par jour par Météo-France.", SRC, w, th='climat', pol='info')
+        return
+    rouges = sum(1 for ph in forts.values() if max(ph.values()) == 4)
+    add('fr', 'vigilance', 'France', fr(len(forts)), f"départements en vigilance météo orange ou rouge aujourd'hui.",
+        (f"Dont {rouges} en rouge. " if rouges else '') + f"{jaunes} en jaune. Consignes sur vigilance.meteofrance.fr.", SRC, w, th='climat', pol='no')
+    for dep, ph in sorted(forts.items(), key=lambda kv: -max(kv[1].values()))[:15]:
+        D, c = L['dep'][dep], max(ph.values())
+        quoi = ', '.join(MF_PHENO.get(p, 'phénomène') for p, v in sorted(ph.items(), key=lambda x: -x[1]) if v >= 3)
+        add('fr', 'vigilance', D['n'], MF_COUL[c], f"Vigilance météo {MF_COUL[c].lower()} : {quoi}.",
+            "Orange : phénomène dangereux attendu, suivez les consignes des autorités. Rouge : phénomène exceptionnel, vigilance absolue.",
+            SRC, w, D['xy'], th='climat', pol='no')
+
 def main():
     L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
     errors, vides = [], []
@@ -2018,11 +2079,11 @@ def main():
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
                  bornes, voitures, ev_monde, elues, parlements, agriculture_bio,
-                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt):
+                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, vigilance_meteo):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
         try:
             part(L)
-            if len(EV) == start and part is not ecowatt:  # aucune panne mais aucun fait : à surveiller
+            if len(EV) == start and part not in (ecowatt, vigilance_meteo):  # aucune panne mais aucun fait : à surveiller
                 vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
