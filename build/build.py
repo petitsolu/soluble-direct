@@ -12,7 +12,7 @@ Sources :
   - Registre national des installations de production (ODRÉ, Licence Ouverte 2.0)
   - Our World in Data énergie (Ember) et CO2 (Global Carbon Project), CC BY 4.0
 """
-import csv, collections, datetime as dt, gzip, io, json, math, os, statistics, sys, urllib.parse, urllib.request, zipfile
+import csv, collections, datetime as dt, gzip, io, json, math, os, random, statistics, sys, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(HERE, '..', 'site')
@@ -2072,6 +2072,283 @@ def vigilance_meteo(L):
             "Orange : phénomène dangereux attendu, suivez les consignes des autorités. Rouge : phénomène exceptionnel, vigilance absolue.",
             SRC, w, D['xy'], th='climat', pol='no')
 
+# ================================================================ v22 (10 déc. 2026) : le récap du soir
+# Chaque passage met à jour /jour/ (récap du jour), /jour/AAAA-MM-JJ/ (archives), /jour/rss.xml et /jour/recap.json.
+# recap.json porte les posts prêts à coller (X, Bluesky, Threads) : un script Google les envoie par mail à 17h50.
+# Les textes sont des phrases modèles remplies avec les faits déjà contrôlés de la carte : rien n'est inventé.
+JOURS_MAX = 60
+JOUR_EXCLUS_TH = {'violences'}                      # jamais dans le récap ni dans les posts
+JOUR_EXCLUS_K = {'crue', 'vigilance', 'micro', 'parite'}  # alertes : la carte et les autorités, pas un post ; épisodes : bloc à part
+TAG = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
+EMOJI = {'go': '🟢', 'no': '🔴', 'info': '⚪'}
+NATION = {'France', 'France entière', 'France hexagonale'}
+PREP = {'de', 'des', 'du', 'd', 'à', 'au', 'aux', 'en', 'sur', 'pour', 'par', 'dans', 'contre', 'entre', 'chez', 'avec', 'sans'}
+
+def phrase(e, court=False):
+    """Une phrase autonome à partir d'une fiche : « Bretagne : 32 % de l'électricité… »."""
+    t = e['t'].strip()
+    mot = t.split(' ')[0].split("'")[0].split('’')[0].lower()
+    if t[:1].islower():
+        liant = mot in PREP or not (e['b'].endswith(('%', '/100')) or e['b'][:1] in '+−-')
+        s = f"{e['b']} {t}" if liant else f"{e['b']} : {t}"
+    else:
+        s = t
+    s = s.replace('  ', ' ')
+    if e['p'] not in NATION and e['p'] not in s:
+        s = f"{e['p']} : {s[0].lower() + s[1:] if s[1:2].islower() else s}"
+    return s if not court or len(s) <= 140 else ''
+
+def choisir_jour(ev, today):
+    """5 faits : un chiffre du jour (vert), puis autant de rouge que de vert, et un constat. Frais d'abord, thèmes variés."""
+    j1, j2 = jour(today.isoformat() + 'T12:00:00+00:00'), dfr(today.isoformat())
+    frais = lambda e: e['w'].startswith(j1) or j2 in e['w']
+    ok = [e for e in ev if e['s'] in ('fr', 'eu', 'mo') and e['th'] not in JOUR_EXCLUS_TH and e['k'] not in JOUR_EXCLUS_K
+          and e['pol'] in TAG and phrase(e, court=True)]
+    rnd = random.Random(today.toordinal())
+    rnd.shuffle(ok)
+    # priorité : frais, puis national (France, Union européenne, Monde), puis le reste ; le mélange du jour départage
+    rang = lambda e: (0 if frais(e) else 1, 0 if (e['p'] in NATION or e['s'] != 'fr' and e['p'] in ('Monde', 'Union européenne')) else 1)
+    ok.sort(key=rang)
+    pris, themes = [], set()
+    def prendre(pol, n, echelles=('fr', 'eu', 'mo')):
+        for e in ok:
+            if len([x for x in pris if x['pol'] == pol and x['s'] in echelles]) >= n: return
+            if e['pol'] == pol and e['s'] in echelles and e not in pris and e['th'] not in themes:
+                pris.append(e); themes.add(e['th'])
+    prendre('go', 1, ('fr',))   # le chiffre du jour : une avancée en France
+    prendre('no', 1, ('fr',))
+    prendre('go', 2)
+    prendre('no', 2)
+    prendre('info', 1)
+    return pris
+
+def posts_jour(faits, url, date_long):
+    go = [e for e in faits if e['pol'] == 'go']; no = [e for e in faits if e['pol'] == 'no']
+    def ligne(e): return f"{EMOJI[e['pol']]} {phrase(e)}"
+    def tenir(lignes, tete, pied, maxi, lien_compte):
+        # on retire les dernières lignes (les deux premières, un vert et un rouge, restent), puis on raccourcit si besoin
+        def taille(txt): return len(txt) - len(url) + lien_compte + (sum(1 for ch in txt if ord(ch) >= 0x1F000) if maxi == 280 else 0)
+        lignes = list(lignes)
+        while True:
+            txt = tete + '\n\n' + '\n'.join(lignes) + '\n\n' + pied
+            if taille(txt) <= maxi or len(lignes) <= 2: break
+            lignes.pop()
+        while taille(txt) > maxi and lignes:
+            k = max(range(len(lignes)), key=lambda i: len(lignes[i]))
+            if len(lignes[k]) < 40: break
+            lignes[k] = lignes[k][:len(lignes[k]) - (taille(txt) - maxi) - 1].rsplit(' ', 1)[0].rstrip(' ,;:') + '…'
+            txt = tete + '\n\n' + '\n'.join(lignes) + '\n\n' + pied
+        return txt
+    base = [ligne(e) for e in (go[:1] + no[:1] + go[1:2] + no[1:2])]
+    tete = f"La transition, ce {date_long} :"
+    pied = f"Chiffres publics, sources en lien, autant de rouge que de vert 👇\n{url}"
+    return {
+        'x': tenir(base[:2], tete, f"Sources et carte en direct 👇\n{url}", 280, 23),  # X compte tout lien pour 23 signes
+        'bluesky': tenir(base, tete, f"Sources et carte en direct 👇\n{url}", 300, len(url)),
+        'threads': tenir([ligne(e) for e in faits], tete, pied + '\n\n#transitionécologique', 500, len(url)),
+    }
+
+JOUR_CSS = """@font-face{font-family:"Archivo Black";src:url(../fonts/archivo-black.woff2) format("woff2");font-display:swap}
+@font-face{font-family:Archivo;src:url(../fonts/archivo-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Archivo;src:url(../fonts/archivo-600.woff2) format("woff2");font-weight:600;font-display:swap}
+:root{color-scheme:dark;--ink:#fff;--mute:#a8a8a8;--line:#262626;--go:#C1FF72;--no:#ED1D50}
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:var(--ink);font:17px/1.55 Archivo,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+a{color:inherit}
+a:focus-visible{outline:2px solid var(--go);outline-offset:3px}
+.wrap{max-width:720px;margin:0 auto;padding:22px 18px 56px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.top img{height:22px;width:auto;display:block}
+.live{font-weight:600;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);text-decoration:none;display:flex;align-items:center;gap:8px}
+.live::before{content:"";width:8px;height:8px;border-radius:50%;background:#fff;animation:p 2s infinite}
+@keyframes p{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.live::before{animation:none}}
+.kick{margin:34px 0 6px;font-weight:600;font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+h1{font-family:"Archivo Black",sans-serif;text-transform:uppercase;font-size:clamp(34px,9vw,58px);line-height:1;margin:0 0 14px;letter-spacing:-.005em}
+h1 em{font-style:normal;color:var(--go)}
+.lead{font-size:18px;color:#d8d8d8;max-width:34em;margin:0 0 30px}
+.une{border-top:4px solid var(--go);padding:22px 0 26px;margin-bottom:8px}
+.une .big{font-size:clamp(64px,19vw,128px)}
+.tag{font-weight:600;font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 6px}
+.go .tag{color:var(--go)}.no .tag{color:var(--no)}.info .tag{color:#fff}
+.big{font-family:"Archivo Black",sans-serif;line-height:.95;font-size:clamp(44px,12vw,72px);margin:0 0 8px;word-break:break-word}
+.go .big{color:var(--go)}.no .big{color:var(--no)}
+.txt{font-size:19px;line-height:1.4;margin:0 0 8px;font-weight:600}
+.ou{color:var(--mute);margin:0 0 8px}
+.src{font-size:13px;color:var(--mute);margin:0}
+.src a{color:var(--mute)}
+.voir{display:inline-block;margin-top:10px;font-weight:600;font-size:14px;text-decoration:none;border-bottom:1px solid currentColor}
+.faits{list-style:none;margin:0;padding:0;display:grid;gap:0}
+.faits li{border-top:1px solid var(--line);padding:22px 0 24px;position:relative}
+.faits li::before{content:"";position:absolute;left:0;top:-1px;width:56px;height:3px;background:#fff}
+.faits li.go::before{background:var(--go)}.faits li.no::before{background:var(--no)}
+.carte{margin:40px 0 8px;padding:24px 22px;background:#0d0d0d;border:1px solid var(--line);border-radius:4px}
+.carte h2,.pod h2{font-family:"Archivo Black",sans-serif;text-transform:uppercase;font-size:22px;line-height:1.1;margin:0 0 10px}
+.carte p{margin:0 0 16px;color:#d8d8d8}
+.btn{display:inline-block;background:var(--go);color:#000;font-weight:600;text-decoration:none;padding:12px 18px;border-radius:999px}
+.btn:hover{filter:brightness(1.08)}
+.pod{margin:44px 0 0}
+.pod p.sous{color:var(--mute);margin:0 0 18px}
+.eps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media (max-width:560px){.eps{grid-template-columns:1fr}.eps li a{display:grid;grid-template-columns:88px 1fr;gap:12px;align-items:start}}
+.eps a{text-decoration:none;display:block}
+.eps img{width:100%;height:auto;aspect-ratio:1;object-fit:cover;display:block;border-radius:3px;background:#151515}
+.eps .n{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:8px 0 2px}
+.eps .t{font-weight:600;font-size:15px;line-height:1.3;margin:0}
+.eps a:hover .t{text-decoration:underline}
+.tous{margin:16px 0 0;font-size:15px}
+.tous a{color:var(--go)}
+.arch{margin:44px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:15px;color:var(--mute)}
+.arch a{color:var(--ink)}
+footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+footer a{color:var(--mute)}
+"""
+
+JOUR_PAGE = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https://csoluble.media; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>{titre}</title>
+<meta name="description" content="{desc}">
+<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
+<link rel="canonical" href="{canon}">
+<link rel="alternate" type="application/rss+xml" title="Le récap du soir · Soluble(s)" href="{url}jour/rss.xml">
+<link rel="icon" href="{b}favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="{b}apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Soluble(s)">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:title" content="{titre}">
+<meta property="og:description" content="{desc}">
+<meta property="og:url" content="{canon}">
+<meta property="og:image" content="{url}og.png">
+<meta property="article:published_time" content="{gen}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="author" content="Simon Icard, Soluble(s)">
+<link rel="stylesheet" href="{b}jour/jour.css">
+<script type="application/ld+json">{ld}</script>
+</head>
+<body><div class="wrap">
+<header class="top"><a href="https://csoluble.media/"><img src="{b}logo-solubles.png" alt="Soluble(s)" width="146" height="22"></a>
+<a class="live" href="{b}">En direct de la transition</a></header>
+<main>
+"""
+
+def publier_jour(out):
+    import html
+    h = html.escape
+    ev = [e for e in out['events']]
+    now = to_paris(out['generated'])
+    today = now.date()
+    faits = choisir_jour(ev, today)
+    date_long = f"{'1er' if today.day == 1 else today.day} {MOIS_LONG[today.month - 1]}"
+    url_j = f"{SITE_URL}jour/{today.isoformat()}/"
+    pannes = len(out.get('errors') or [])
+    ok = len(faits) >= 3 and any(e['pol'] == 'go' for e in faits) and any(e['pol'] == 'no' for e in faits) and pannes <= 6
+    posts = posts_jour(faits, url_j, date_long) if ok else {}
+    # mémoire des jours passés : dans le cache (persistant d'un passage à l'autre)
+    chemin = os.path.join(CACHE, 'jours.json')
+    try: hist = json.load(open(chemin, encoding='utf-8'))
+    except (OSError, ValueError): hist = {}
+    garder = ('id', 'th', 'pol', 's', 'k', 'p', 'b', 't', 'c', 'src', 'w', 'u', 'ut')
+    if faits:
+        hist[today.isoformat()] = {'faits': [{k: e.get(k) for k in garder} for e in faits], 'gen': out['generated']}
+    hist = dict(sorted(hist.items())[-JOURS_MAX:])
+    tmp = chemin + '.tmp'; json.dump(hist, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False); os.replace(tmp, chemin)
+    eps = [x for x in LISTE_EPS if x.get('img')][:3]
+    jours = sorted(hist, reverse=True)
+
+    def page(d, b):
+        info = hist[d]; fs = info['faits']
+        y, m, j = map(int, d.split('-'))
+        dl = f"{'1er' if j == 1 else j} {MOIS_LONG[m - 1]} {y}"
+        canon = f"{SITE_URL}jour/{d}/"
+        titre = f"La transition, le {dl} : ce qui avance, ce qui reste à faire · Soluble(s)"
+        desc = ' '.join(phrase(e) for e in fs[:3])[:300]
+        ld = {'@context': 'https://schema.org', '@type': 'NewsArticle', 'headline': f"La transition, le {dl}", 'description': desc,
+              'datePublished': info['gen'], 'dateModified': info['gen'], 'inLanguage': 'fr-FR', 'url': canon, 'mainEntityOfPage': canon,
+              'image': SITE_URL + 'og.png', 'isAccessibleForFree': True,
+              'author': {'@type': 'Person', '@id': 'https://csoluble.media/simon-icard/#person', 'name': 'Simon Icard'},
+              'publisher': {'@type': 'Organization', '@id': 'https://csoluble.media/#org', 'name': 'Soluble(s)', 'url': 'https://csoluble.media/'},
+              'isBasedOn': sorted({e['src'] for e in fs}), 'isPartOf': {'@id': SITE_URL + '#site'}}
+        ldt = json.dumps(ld, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
+        H = [JOUR_PAGE.format(titre=h(titre), desc=h(desc), canon=canon, url=SITE_URL, gen=info['gen'], ld=ldt, b=b),
+             f'<p class="kick">Le récap du soir · {h(dl)}</p>',
+             '<h1>Ce qui avance,<br><em>ce qui reste</em> à faire</h1>',
+             '<p class="lead">Chaque soir, quelques chiffres publics tirés de la carte en direct de la transition. '
+             'Vérifiés, sourcés, et autant de rouge que de vert.</p>']
+        def fiche(e, une=False):
+            lien = f'{b}#{h(e["id"])}'
+            return (f'<p class="tag">{TAG[e["pol"]]} · {h(e["p"])}</p><p class="big">{h(e["b"])}</p>'
+                    f'<p class="txt">{h(e["t"])}</p>' + (f'<p class="ou">{h(e["c"])}</p>' if e.get('c') and une else '')
+                    + f'<p class="src">Source : {h(e["src"])} · {h(e["w"])}</p><a class="voir" href="{lien}">Voir sur la carte</a>')
+        if fs:
+            H.append(f'<section class="une {fs[0]["pol"]}" aria-label="Le chiffre du jour">{fiche(fs[0], True)}</section>')
+            H.append('<ul class="faits">' + ''.join(f'<li class="{e["pol"]}">{fiche(e)}</li>' for e in fs[1:]) + '</ul>')
+        H.append('<section class="carte"><h2>La transition, en direct</h2>'
+                 f'<p>Ces chiffres viennent d\'une carte qui rassemble {fr(len(ev))} faits issus de données publiques, mis à jour tous les quarts d\'heure : '
+                 'électricité, eau, air, climat, mobilité, alimentation, égalité… En France, en Europe et dans le monde.</p>'
+                 f'<a class="btn" href="{b}">Ouvrir la carte</a></section>')
+        if eps:
+            H.append('<section class="pod"><h2>Et pour aller plus loin</h2><p class="sous">Les solutions derrière les chiffres, '
+                     'racontées par celles et ceux qui les font : les derniers épisodes de Soluble(s).</p><ul class="eps">')
+            for x in eps:
+                n = f"Épisode {x['n']}" if x.get('n') else 'Épisode'
+                H.append(f'<li><a href="{h(x["p"])}"><img src="{h(x["img"])}" alt="" width="300" height="300" loading="lazy">'
+                         f'<div><p class="n">{n}{" · " + h(x["g"]) if x.get("g") else ""}</p><p class="t">{h(x["t"])}</p></div></a></li>')
+            H.append(f'</ul><p class="tous"><a href="{b}podcast/">Tous les épisodes</a> · <a href="https://csoluble.media/link">S\'abonner</a></p></section>')
+        autres = [x for x in jours if x != d][:7]
+        if autres:
+            H.append('<nav class="arch" aria-label="Récaps précédents">Récaps précédents : ' + ' · '.join(
+                f'<a href="{b}jour/{x}/">{int(x[8:])} {MOIS[int(x[5:7]) - 1]}</a>' for x in autres) + f' · <a href="{b}jour/rss.xml">RSS</a></nav>')
+        H.append('</main><footer><p><a href="https://csoluble.media/">Soluble(s), le podcast des solutions</a> · '
+                 '<a href="mailto:podcast&#64;csoluble&#46;media?subject=R%C3%A9cap%20%C2%B7%20Erreur">Signaler une erreur</a> · '
+                 f'<a href="{b}mentions.html">Mentions légales</a></p></footer></div></body></html>')
+        return '\n'.join(H)
+
+    def ecrire(rel, txt):
+        p = os.path.join(SITE, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p + '.tmp', 'w', encoding='utf-8').write(txt); os.replace(p + '.tmp', p)
+    ecrire('jour/jour.css', JOUR_CSS)
+    for d in jours:
+        ecrire(f'jour/{d}/index.html', page(d, '../../'))
+    if jours:
+        # /jour/ = le récap le plus récent, sous sa propre adresse canonique datée
+        ecrire('jour/index.html', page(jours[0], '../'))
+    # flux RSS des récaps
+    items = []
+    for d in jours[:30]:
+        fs = hist[d]['faits']; y, m, j = map(int, d.split('-'))
+        t = to_paris(hist[d]['gen'])
+        pub = t.strftime('%a, %d %b %Y %H:%M:%S %z')
+        items.append(f"<item><title>{h(f'La transition, le {j} {MOIS_LONG[m - 1]} {y}')}</title><link>{SITE_URL}jour/{d}/</link>"
+                     f"<guid isPermaLink=\"true\">{SITE_URL}jour/{d}/</guid><pubDate>{pub}</pubDate>"
+                     f"<description>{h(' '.join(EMOJI[e['pol']] + ' ' + phrase(e) for e in fs))}</description></item>")
+    rss = ('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel><title>Le récap du soir · En direct de la transition</title>'
+           f'<link>{SITE_URL}jour/</link><description>Chaque soir, les chiffres publics de la transition : ce qui avance, ce qui reste à faire.</description>'
+           f'<language>fr-fr</language>{"".join(items)}</channel></rss>\n')
+    ecrire('jour/rss.xml', rss)
+    recap = {'date': today.isoformat(), 'date_long': date_long, 'genere': out['generated'], 'url': url_j, 'ok': ok,
+             'raison': '' if ok else f"pas assez de faits sûrs ce soir ({len(faits)} faits, {pannes} sources en panne)",
+             'posts': posts, 'longueurs': {k: len(v) for k, v in posts.items()},
+             'faits': [{'pol': e['pol'], 'texte': phrase(e), 'source': e['src'], 'quand': e['w']} for e in faits]}
+    ecrire('jour/recap.json', json.dumps(recap, ensure_ascii=False, indent=1))
+    # le plan du site et llms.txt connaissent les récaps
+    sm = os.path.join(SITE, 'sitemap.xml')
+    try:
+        s = open(sm, encoding='utf-8').read()
+        add_ = ''.join(f"<url><loc>{SITE_URL}jour/{d}/</loc><lastmod>{hist[d]['gen'][:10]}</lastmod></url>\n" for d in jours)
+        add_ = f"<url><loc>{SITE_URL}jour/</loc><lastmod>{out['generated'][:10]}</lastmod><changefreq>daily</changefreq></url>\n" + add_
+        if '/jour/' not in s: ecrire('sitemap.xml', s.replace('</urlset>', add_ + '</urlset>'))
+        ll = os.path.join(SITE, 'llms.txt'); s = open(ll, encoding='utf-8').read()
+        if '/jour/' not in s and '## Optionnel' in s:
+            ecrire('llms.txt', s.replace('## Optionnel', f"## Récap du soir\n\n- [Le récap du jour]({SITE_URL}jour/) : chaque soir, quelques chiffres publics vérifiés, autant de rouge que de vert ([RSS]({SITE_URL}jour/rss.xml))\n\n## Optionnel", 1))
+    except OSError:
+        pass
+
 def main():
     L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
     errors, vides = [], []
@@ -2113,6 +2390,7 @@ def main():
     os.replace(tmp, os.path.join(SITE, 'data.json'))
     publier_textes(out)
     publier_widget(out)
+    publier_jour(out)
     print('OK', dict(per), errors, 'vides :', vides)
 
 if __name__ == '__main__':
