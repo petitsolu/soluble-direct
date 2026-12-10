@@ -27,7 +27,7 @@
     ['NOAA', 'NOAA GML et Scripps, CO₂ à Mauna Loa', 'https://gml.noaa.gov/ccgg/trends/', 'domaine public'],
     ['VigiEau', 'VigiEau, arrêtés sécheresse', 'https://www.data.gouv.fr/datasets/donnee-secheresse-vigieau/', 'Licence Ouverte 2.0'],
     ['AQST', 'SNCF Voyageurs et AQST, régularité TGV', 'https://ressources.data.sncf.com/explore/dataset/regularite-mensuelle-tgv-aqst/', 'voir le portail SNCF'],
-    ['Climate Pulse', 'Copernicus C3S / ECMWF, Climate Pulse (ERA5)', 'https://pulse.climate.copernicus.eu/', 'licence Copernicus, citation obligatoire'],
+    ['Climate Pulse', 'Copernicus C3S / ECMWF, Climate Pulse (ERA5)', 'https://pulse.climate.copernicus.eu/', 'CC BY 4.0, citation obligatoire (C3S / ECMWF)'],
     ['NSIDC', 'NSIDC, Sea Ice Index (NOAA)', 'https://nsidc.org/data/g02135', 'données publiques, citation demandée'],
     ['GISTEMP', 'NASA GISS, GISTEMP v4', 'https://data.giss.nasa.gov/gistemp/', 'domaine public, citation demandée'],
     ['EFFIS', 'Copernicus EMS, EFFIS et GWIS', 'https://forest-fire.emergency.copernicus.eu/', '© Union européenne, réutilisation autorisée avec citation'],
