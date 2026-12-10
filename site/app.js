@@ -7,8 +7,9 @@
     sol: 'Sols', catnat: 'Catastrophes', plan: 'Plans climat', foret: 'Forêts', velo: 'Vélo',
     atlas: 'Biodiversité locale', ecoute: 'Violences', lecture: 'Wikipédia',
     borne: 'Recharge', voiture: 'Voiture électrique',
-    micro: 'Épisode', parite: 'Parité', champ: 'Agriculture bio'};
-  const THEMES = [['tout', 'Tout'], ['energie', 'Énergie'], ['eau', 'Eau'], ['climat', 'Climat'], ['territoires', 'Territoires'], ['logement', 'Logement'], ['reemploi', 'Réemploi'], ['vivant', 'Vivant'], ['mobilite', 'Mobilité'], ['alimentation', 'Alimentation'], ['egalite', 'Égalité'], ['violences', 'Violences'], ['societe', 'Société']];
+    micro: 'Épisode', parite: 'Parité', champ: 'Agriculture bio',
+    covoit: 'Covoiturage', crue: 'Crues', air: "Qualité de l'air", cantine: 'Cantines', salaire: 'Égalité au travail', ecowatt: 'Écowatt'};
+  const THEMES = [['tout', 'Tout'], ['energie', 'Énergie'], ['eau', 'Eau'], ['air', 'Air'], ['climat', 'Climat'], ['territoires', 'Territoires'], ['logement', 'Logement'], ['reemploi', 'Réemploi'], ['vivant', 'Vivant'], ['mobilite', 'Mobilité'], ['alimentation', 'Alimentation'], ['egalite', 'Égalité'], ['violences', 'Violences'], ['societe', 'Société']];
   const POL = {go: 'Ça avance', no: 'Reste à faire', info: 'Constat'};
   const COLOR = {go: '#C1FF72', no: '#ED1D50', info: '#FFFFFF'};
   const SOURCES = [ // affichées seulement si la page contient des signaux de cette source
@@ -45,7 +46,14 @@
     ['élus', 'Répertoire national des élus (ministère de l’Intérieur)', 'https://www.data.gouv.fr/datasets/repertoire-national-des-elus-1/', 'Licence Ouverte 2.0'],
     ['Banque mondiale', "Banque mondiale, femmes au Parlement (d'après l'UIP)", 'https://data.worldbank.org/indicator/SG.GEN.PARL.ZS', 'CC BY 4.0'],
     ['Agence Bio', 'Agence Bio, surfaces et opérateurs certifiés', 'https://www.data.gouv.fr/datasets/historique-detaille-des-surfaces-cheptels-et-nombre-doperateurs-par-departement/', 'Licence Ouverte 2.0'],
-    ['IGN', 'IGN, inventaire forestier national', 'https://inventaire-forestier.ign.fr/', 'Licence Ouverte 2.0']];
+    ['IGN', 'IGN, inventaire forestier national', 'https://inventaire-forestier.ign.fr/', 'Licence Ouverte 2.0'],
+    ['covoiturage', 'Registre de preuve de covoiturage (tableau de bord des mobilités durables)', 'https://www.data.gouv.fr/datasets/69b9892671a02fb27d4bd716/', 'ODbL'],
+    ['Vigicrues', 'Vigicrues, vigilance crues', 'https://www.vigicrues.gouv.fr/', 'Licence Ouverte 2.0'],
+    ['ATMO', "Atmo France et observatoires régionaux, indice ATMO de la qualité de l'air", 'https://www.data.gouv.fr/datasets/6149925a2ff0ab6cebdd6fe8/', 'ODbL'],
+    ['ma cantine', 'ma cantine, cantines et objectifs EGalim', 'https://www.data.gouv.fr/datasets/685a99a9e3d7d24940dcda3f/', 'Licence Ouverte 2.0'],
+    ['Egapro', "Index de l'égalité professionnelle (Egapro)", 'https://egapro.travail.gouv.fr/', 'données publiques'],
+    ['Ember', 'Ember, données mensuelles sur l’électricité', 'https://ember-energy.org/data/monthly-electricity-data/', 'CC BY 4.0'],
+    ['Écowatt', 'RTE, Écowatt', 'https://www.monecowatt.fr/', 'API RTE, conditions du portail Data RTE']];
   const SCALES = ['fr', 'eu', 'mo', 'po'];
   const EP_OK = /^https:\/\/csoluble\.media\/[A-Za-z0-9\-._~\/%]*$/;
   const CANON = 'https://direct.csoluble.media/';
