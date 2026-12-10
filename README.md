@@ -64,6 +64,12 @@ tests/               tests des sources sur fichiers d'exemple
 | Hub'Eau (hydrométrie, piézométrie), VigiEau, ADEME (DPE, économie circulaire, plans climat) | Licence Ouverte 2.0 |
 | Cerema (sols), Géorisques, OFB (atlas de la biodiversité), SSMSI, IGN, répertoire national des élus, Agence Bio | Licence Ouverte 2.0 |
 | Base nationale consolidée des points de recharge (IRVE) | Licence Ouverte 2.0 |
+| Vigicrues (vigilance crues), ma cantine (objectifs EGalim) | Licence Ouverte 2.0 |
+| Indice ATMO de la qualité de l'air (Atmo France et observatoires régionaux) | ODbL |
+| Registre de preuve de covoiturage (via le tableau de bord des mobilités durables) | ODbL |
+| Index de l'égalité professionnelle (Egapro, ministère du Travail) | données publiques |
+| Ember, données mensuelles sur l'électricité | CC BY 4.0 |
+| RTE, Écowatt (si la clé RTE est installée) | conditions du portail Data RTE |
 | SDES, tableau de bord des mobilités durables (voitures, vélo) | ODbL (vélo : © contributeurs OpenStreetMap) |
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
 | Our World in Data (Ember, Global Carbon Project, AIE) | CC BY 4.0 |
