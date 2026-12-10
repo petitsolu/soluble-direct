@@ -1932,6 +1932,27 @@ def publier_textes(out):
         tmp = os.path.join(SITE, nom + '.tmp')
         open(tmp, 'w', encoding='utf-8').write(txt)
         os.replace(tmp, os.path.join(SITE, nom))
+    # la page d'accueil (carte) lie chaque page thème, en vrais liens lus par les moteurs (panneau Sources)
+    liens = ' · '.join(f'<a href="{tk}/">{h(LIB_THEMES[tk][0])}</a>' for tk, _ in pages_th) + ' · <a href="podcast/">Les épisodes</a>'
+    try:
+        idx = os.path.join(SITE, 'index.html'); s_ = open(idx, encoding='utf-8').read()
+        i, j = s_.find('<!--themes-->'), s_.find('<!--/themes-->')
+        if 0 <= i < j:
+            open(idx + '.tmp', 'w', encoding='utf-8').write(s_[:i + 13] + liens + s_[j:]); os.replace(idx + '.tmp', idx)
+    except OSError:
+        pass
+    # page 404 à la charte (servie sur n'importe quelle adresse : chemins absolus)
+    p404 = ('<!DOCTYPE html>\n<html lang="fr">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'self\'; font-src \'self\'; img-src \'self\'; base-uri \'none\'; form-action \'none\'">\n'
+            '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex">\n<title>Page introuvable · En direct de la transition · Soluble(s)</title>\n'
+            '<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">\n<link rel="stylesheet" href="/etat.css">\n</head>\n<body><div class="wrap">\n'
+            '<h1>Cette page <em>n\'existe pas</em></h1>\n<p class="lead">L\'adresse a peut-être changé. Tout le reste est là.</p>\n'
+            '<ul><li><a href="/">La carte en direct</a></li><li><a href="/etat.html">Tous les faits, en texte</a></li><li><a href="/jour/">Le récap du soir</a></li>'
+            '<li><a href="/podcast/">Les épisodes de Soluble(s)</a></li></ul>\n<p class="meta">Par thème : '
+            + ' · '.join(f'<a href="/{tk}/">{h(LIB_THEMES[tk][0])}</a>' for tk, _ in pages_th) + '</p>\n'
+            '<footer><p><a href="https://csoluble.media/">Soluble(s), le podcast des solutions</a> · <a href="/mentions.html">Mentions légales</a></p></footer>\n'
+            '</div></body></html>\n')
+    open(os.path.join(SITE, '404.html.tmp'), 'w', encoding='utf-8').write(p404); os.replace(os.path.join(SITE, '404.html.tmp'), os.path.join(SITE, '404.html'))
 
 # ================================================================ v21 (10 déc. 2026) : nouvelles sources
 # ---------------------------------------------------------------- MOBILITÉ : covoiturage du quotidien (Registre de preuve de covoiturage, via le SDES)
@@ -2359,7 +2380,7 @@ def vigilance_meteo(L):
 # Chaque passage met à jour /jour/ (récap du jour), /jour/AAAA-MM-JJ/ (archives), /jour/rss.xml et /jour/recap.json.
 # recap.json porte les posts prêts à coller (X, Bluesky, Threads) : un script Google les envoie par mail à 17h50.
 # Les textes sont des phrases modèles remplies avec les faits déjà contrôlés de la carte : rien n'est inventé.
-JOURS_MAX = 60
+JOURS_MAX = 3650  # dix ans : les récaps passés restent en ligne (quelques Ko par jour)
 JOUR_EXCLUS_TH = {'violences'}                      # jamais dans le récap ni dans les posts
 JOUR_EXCLUS_K = {'crue', 'vigilance', 'micro', 'parite'}  # alertes : la carte et les autorités, pas un post ; épisodes : bloc à part
 TAG = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
@@ -2547,6 +2568,12 @@ def publier_jour(out):
     chemin = os.path.join(CACHE, 'jours.json')
     try: hist = json.load(open(chemin, encoding='utf-8'))
     except (OSError, ValueError): hist = {}
+    if not hist:  # cache perdu : on reprend l'historique publié sur le site, sinon les anciens récaps disparaîtraient
+        try:
+            h0 = json.loads(get(SITE_URL + 'jour/historique.json', timeout=30))
+            if isinstance(h0, dict): hist = {k: v for k, v in h0.items() if len(k) == 10 and isinstance(v, dict) and 'faits' in v}
+        except Exception:
+            pass
     veille = [d for d in sorted(hist) if d < today.isoformat()]
     hier = {f.get('k') for f in hist[veille[-1]]['faits']} if veille else set()
     faits = choisir_jour(ev, today, hier)
@@ -2563,6 +2590,7 @@ def publier_jour(out):
     tmp = chemin + '.tmp'; json.dump(hist, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False); os.replace(tmp, chemin)
     eps = [x for x in LISTE_EPS if x.get('img')][:3]
     jours = sorted(hist, reverse=True)
+    themes_ok = [tk for tk, _ in NOMS_THEMES if sum(e['th'] == tk and e['s'] != 'po' for e in ev) >= 2]  # mêmes pages thèmes que la carte
 
     def page(d, b):
         info = hist[d]; fs = info['faits']
@@ -2580,7 +2608,7 @@ def publier_jour(out):
         ldt = json.dumps(ld, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
         H = [JOUR_PAGE.format(titre=h(titre), desc=h(desc), canon=canon, url=SITE_URL, gen=info['gen'], ld=ldt, b=b),
              f'<p class="kick">Le récap du soir · {h(dl)}</p>',
-             '<h1>Ce qui avance,<br><em>ce qui reste</em> à faire</h1>',
+             '<h1>Ce qui avance, <br><em>ce qui reste</em> à faire</h1>',
              '<p class="lead">Chaque soir, quelques chiffres publics tirés de la carte en direct de la transition. '
              'Vérifiés, sourcés, et autant de rouge que de vert.</p>']
         def fiche(e, une=False):
@@ -2627,6 +2655,8 @@ def publier_jour(out):
         if autres:
             H.append('<nav class="arch" aria-label="Récaps précédents">Récaps précédents : ' + ' · '.join(
                 f'<a href="{b}jour/{x}/">{int(x[8:])} {MOIS[int(x[5:7]) - 1]}</a>' for x in autres) + f' · <a href="{b}jour/rss.xml">RSS</a></nav>')
+        H.append('<nav class="arch" aria-label="Par thème">Par thème : ' + ' · '.join(f'<a href="{b}{tk}/">{h(LIB_THEMES[tk][0])}</a>' for tk in themes_ok)
+                 + f' · <a href="{b}etat.html">Tous les faits</a></nav>')
         H.append('</main><footer><p><a href="https://csoluble.media/">Soluble(s), le podcast des solutions</a> · '
                  '<a href="mailto:podcast&#64;csoluble&#46;media?subject=R%C3%A9cap%20%C2%B7%20Erreur">Signaler une erreur</a> · '
                  f'<a href="{b}mentions.html">Mentions légales</a></p></footer></div></body></html>')
@@ -2654,6 +2684,7 @@ def publier_jour(out):
            f'<link>{SITE_URL}jour/</link><description>Chaque soir, les chiffres publics de la transition : ce qui avance, ce qui reste à faire.</description>'
            f'<language>fr-fr</language>{"".join(items)}</channel></rss>\n')
     ecrire('jour/rss.xml', rss)
+    ecrire('jour/historique.json', json.dumps(hist, ensure_ascii=False))  # copie publique, sert aussi de secours
     recap = {'date': today.isoformat(), 'date_long': date_long, 'genere': out['generated'], 'url': url_j, 'ok': ok,
              'raison': '' if ok else f"pas assez de faits sûrs ce soir ({len(faits)} faits, {pannes} sources en panne)",
              'posts': posts, 'longueurs': {k: (len(v) - len(url_j) + 23 + sum(1 for ch in v if ord(ch) >= 0x1F000) if k == 'x' else len(v)) for k, v in posts.items()},  # X : lien = 23 signes, émoji = 2
@@ -2664,7 +2695,6 @@ def publier_jour(out):
     try:
         s = open(sm, encoding='utf-8').read()
         add_ = ''.join(f"<url><loc>{SITE_URL}jour/{d}/</loc><lastmod>{hist[d]['gen'][:10]}</lastmod></url>\n" for d in jours)
-        add_ = f"<url><loc>{SITE_URL}jour/</loc><lastmod>{out['generated'][:10]}</lastmod><changefreq>daily</changefreq></url>\n" + add_
         if '/jour/' not in s: ecrire('sitemap.xml', s.replace('</urlset>', add_ + '</urlset>'))
         ll = os.path.join(SITE, 'llms.txt'); s = open(ll, encoding='utf-8').read()
         if '/jour/' not in s and '## Optionnel' in s:
