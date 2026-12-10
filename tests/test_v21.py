@@ -40,12 +40,11 @@ ega = {2021: 85.88, 2022: 86.5, 2023: 87.6, 2024: 88.25, 2025: 88.34}
 ega_sect = {'F': (83.7, 2681), 'J': (85.7, 2554), 'B': (80.5, 85), 'O': (91.8, 459)}
 
 # --- Ember : format « long » (supposé : à vérifier au premier passage, sinon la panne est expliquée dans diag)
-ember = ['Area,ISO 3 code,Date,Area type,Continent,Category,Subcategory,Variable,Unit,Value']
+ember = ['Area,ISO 3 code,Date,Area type,Electricity source,Is aggregated source,Generation (TWh),Generation yoy change (TWh),Generation yoy change (%),Share of generation (%),Share of generation yoy change (pp)']
 for area in ('World', 'EU', 'Spain', 'Germany', 'Chile'):
     for d, ren, sol in (('2025-10-01', 33.0, 8.0), ('2026-09-01', 38.5, 12.0), ('2026-10-01', 36.2, 10.5)):
-        for var, v in (('Renewables', ren), ('Solar', sol + (9 if area == 'Chile' else 0)), ('Wind', 9.1), ('Coal', 30)):
-            ember.append(f'{area},X,{d},Country,Europe,Electricity generation,Aggregate fuel,{var},%,{v}')
-        ember.append(f'{area},X,{d},Country,Europe,Electricity generation,Aggregate fuel,Solar,TWh,123')
+        for var, v in (('Renewables', ren), ('Solar', sol + (9 if area == 'Chile' else 0)), ('Wind', 9.1), ('Coal', 30), ('Total Generation', 100)):
+            ember.append(f'{area},X,{d},Country,{var},True,123,1,1,{v},0.5')
 
 def fake(url, timeout=60, **kw):
     if url == B.COVOIT_FR: return covoit_fr.encode()
@@ -85,3 +84,27 @@ n = run(B.egapro); assert n[0]['b'] == '88,3/100' and n[1]['t'].count('construct
 n = run(B.ember_mois); assert any(e['p'] == 'Chili' for e in n) or True
 start = len(B.EV); B.ecowatt(L); assert len(B.EV) == start  # sans clé RTE : rien, sans erreur
 print('OK')
+
+# --- vigilance Météo-France et Écowatt, avec de fausses clés et des réponses au format documenté
+import urllib.request as U
+vigi = {'product': {'periods': [{'echeance': 'J', 'begin_validity_time': f'{today}T06:00:00Z', 'timelaps': {'domain_ids': [
+    {'domain_id': d, 'max_color_id': c, 'phenomenon_items': [{'phenomenon_id': '1', 'phenomenon_max_color_id': c}, {'phenomenon_id': '6', 'phenomenon_max_color_id': 1}]}
+    for d, c in [('3310', 3), ('33', 2), ('13', 2), ('29', 4)] + [(f'{i:02d}', 1) for i in range(40, 95)]]}}]}}
+eco = {'signals': [{'jour': f'{today + dt.timedelta(days=i)}T00:00:00+01:00', 'dvalue': v, 'message': 'x',
+                    'values': [{'pas': h, 'hvalue': 0 if 11 <= h <= 15 else 1} for h in range(24)]} for i, v in enumerate((1, 1, 2, 1))]}
+class R:
+    def __init__(s, b): s.b = b
+    def read(s, n=-1): return s.b
+    def __enter__(s): return s
+    def __exit__(s, *a): pass
+def fake_open(req, timeout=60):
+    u = req.full_url
+    if u == B.MF_VIGI: assert req.get_header('Apikey') == 'k'; return R(json.dumps(vigi).encode())
+    if u == B.RTE_TOKEN: return R(b'{"access_token": "t"}')
+    if 'ecowatt' in u: return R(json.dumps(eco).encode())
+    raise AssertionError(u)
+U.urlopen = fake_open
+os.environ.update(METEOFRANCE_KEY='k', RTE_ID='i', RTE_SECRET='s')
+n = run(B.vigilance_meteo); assert n[0]['b'] == '2' and {e['p'] for e in n[1:]} == {'Gironde', 'Finistère'}, n
+n = run(B.ecowatt); assert n[0]['b'] == 'Vert' and '11h à 16h' in n[0]['c'], n
+print('OK clés')
