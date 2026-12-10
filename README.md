@@ -7,10 +7,10 @@ Toutes les cinq secondes, un fait vérifiable sur la transition écologique et s
 ## Ce qu'on y trouve
 
 - **Énergie** : production d'électricité et part des renouvelables en temps réel, signal Écowatt, prévisions solaires et éoliennes du lendemain, CO₂ par kWh, centrales solaires, parcs éoliens et batteries mis en service, méthaniseurs.
-- **Eau** : débit des grandes rivières et niveau des nappes, comparés à la même période des années précédentes ; restrictions d'eau en vigueur ; vigilance crues.
-- **Air** : indice de la qualité de l'air du jour dans les communes, avec le polluant en cause.
-- **Climat** : températures de l'air et des océans, banquise, CO₂ atmosphérique, surfaces brûlées, puits de carbone des forêts.
-- **Territoires, logement, réemploi, vivant, mobilité, alimentation, égalité, société** : sols artificialisés, plans climat, diagnostics de performance énergétique, réparateurs, atlas de la biodiversité, pistes cyclables, covoiturage, voitures électriques et bornes de recharge, agriculture bio, cantines, part des femmes parmi les élus, index d'égalité professionnelle…
+- **Eau** : débit des grandes rivières et niveau des nappes, comparés à la même période des années précédentes ; restrictions d'eau en vigueur ; vigilance crues ; petits cours d'eau à sec (observatoire des étiages de l'OFB).
+- **Air** : indice de la qualité de l'air du jour dans les communes, avec le polluant en cause ; risque pollinique en saison.
+- **Climat** : températures de l'air et des océans, El Niño, banquise, CO₂ atmosphérique, surfaces brûlées, puits de carbone des forêts.
+- **Territoires, logement, réemploi, vivant, mobilité, alimentation, égalité, société** : sols artificialisés, plans climat, diagnostics de performance énergétique, réparateurs, atlas de la biodiversité, perte de forêts tropicales, pistes cyclables, covoiturage, voitures électriques et bornes de recharge, agriculture bio, ventes de pesticides, cantines, part des femmes parmi les élus, index d'égalité professionnelle…
 - **Podcast** : les épisodes de Soluble(s), du plus récent au plus ancien, à écouter sur place ou sur votre plateforme.
 
 Chaque fait peut être partagé en image (la source et la date restent toujours incrustées) ou par lien direct.
@@ -49,7 +49,7 @@ Aucun cookie sans votre accord ou votre geste. La mesure d'audience (Google Anal
 
 Une page statique, sans serveur : toutes les 15 minutes, un script Python (bibliothèque standard uniquement) interroge les sources publiques, vérifie chaque valeur et publie le résultat sur GitHub Pages. Le navigateur du visiteur ne contacte que ce site. Chaque source est indépendante : si l'une est en panne, les autres s'affichent, et la raison est notée dans `data.json`.
 
-Sécurité : politique de sécurité du contenu stricte, données insérées comme du texte, liens filtrés, actions GitHub épinglées par empreinte, workflow en lecture seule. Aucune clé dans le code : les rares clés d'accès gratuites (RTE) sont rangées dans les secrets chiffrés de GitHub.
+Sécurité : politique de sécurité du contenu stricte, données insérées comme du texte, liens filtrés, actions GitHub épinglées par empreinte, workflow en lecture seule. Aucune clé dans le code : les rares clés d'accès gratuites (RTE, Global Forest Watch) sont rangées dans les secrets chiffrés de GitHub.
 
 ```
 .github/workflows/   la mise à jour toutes les 15 minutes
@@ -68,7 +68,8 @@ tests/               tests des sources sur fichiers d'exemple
 | Cerema (sols), Géorisques, OFB (atlas de la biodiversité), SSMSI, IGN, répertoire national des élus, Agence Bio | Licence Ouverte 2.0 |
 | Base nationale consolidée des points de recharge (IRVE) | Licence Ouverte 2.0 |
 | Vigicrues (vigilance crues), ma cantine (objectifs EGalim) | Licence Ouverte 2.0 |
-| Indice ATMO de la qualité de l'air (Atmo France et observatoires régionaux) | ODbL |
+| Hub'Eau, ventes de pesticides (BNVD) et observatoire des étiages Onde (OFB) | Licence Ouverte 2.0 |
+| Indices ATMO de la qualité de l'air et pollen (Atmo France et observatoires régionaux) | ODbL |
 | Registre de preuve de covoiturage (via le tableau de bord des mobilités durables) | ODbL |
 | Index de l'égalité professionnelle (Egapro, ministère du Travail) | données publiques |
 | Ember, données mensuelles sur l'électricité | CC BY 4.0 |
@@ -77,7 +78,9 @@ tests/               tests des sources sur fichiers d'exemple
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
 | Our World in Data (Ember, Global Carbon Project, AIE) | CC BY 4.0 |
 | Banque mondiale | CC BY 4.0 |
-| Copernicus (Climate Pulse, EFFIS) | licence Copernicus, © Union européenne |
+| Copernicus (Climate Pulse, dont El Niño) | CC BY 4.0, C3S / ECMWF |
+| Copernicus (EFFIS, feux de forêt) | licence Copernicus, © Union européenne |
+| Global Forest Watch, alertes de perte de forêt (UMD/GLAD, WUR) | CC BY 4.0 |
 | NOAA (CO₂ Mauna Loa), NASA GISTEMP, NSIDC | données publiques |
 | GBIF | CC0 ou CC BY 4.0 selon le jeu de données |
 | Wikimedia, statistiques de consultation | CC0 |
