@@ -2035,7 +2035,9 @@ def ecowatt(L):
         if plages and hr == plages[-1][1] + 1: plages[-1][1] = hr
         else: plages.append([hr, hr])
     if len(heures) >= 18: plage = " Électricité très peu carbonée presque toute la journée."
-    elif plages: plage = " Électricité la plus décarbonée " + ' et '.join(f"de {a}h à {b + 1}h" for a, b in plages[:3]) + '.'
+    elif plages:
+        morceaux = [f"de {a}h à {b + 1}h" for a, b in plages[:3]]
+        plage = " Électricité la plus décarbonée " + (', '.join(morceaux[:-1]) + ' et ' + morceaux[-1] if len(morceaux) > 1 else morceaux[0]) + '.'
     else: plage = ''
     suite = ', '.join(f"{ECOWATT.get(int(num(j.get('dvalue'))), ('?',))[0].lower()} le {dfr(j['jour'][:10])}" for j in jours[1:4] if j.get('jour'))
     add('fr', 'ecowatt', 'France', nom, f"Signal Écowatt du jour. {sens}",
@@ -2053,6 +2055,7 @@ def previsions(L):
     def fetch():
         tok = rte_jeton(ident, secret); out = {}
         # la prévision « D-1 » de demain n'est publiée qu'en fin de journée : on prend la « D-2 » en attendant
+        notes = []
         for prod in PREVI:
             for typ in ('D-1', 'D-2'):
                 q = urllib.parse.urlencode({'production_type': prod, 'type': typ,
@@ -2062,24 +2065,28 @@ def previsions(L):
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read(5_000_000))
                 except urllib.error.HTTPError as e:
-                    if e.code in (400, 404): continue  # type non disponible pour cette filière
+                    if e.code in (400, 404):  # type non disponible pour cette filière
+                        notes.append(f"{prod} {typ} : HTTP {e.code}"); continue
                     raise
                 vals = []
                 for f in d.get('forecasts') or []:
                     for v in f.get('values') or []:
                         if v.get('start_date') and v.get('value') is not None: vals.append([v['start_date'], num(v['value'])])
+                jours_ = sorted({to_paris(t).date().isoformat()[5:] for t, _ in vals})
+                notes.append(f"{prod} {typ} : {len(vals)} val. {','.join(jours_)}")
                 if any(to_paris(t).date() == demain for t, _ in vals):
                     out[prod] = vals; break
                 out.setdefault(prod, vals)
+        out['_notes'] = notes
         return out
-    c = cached('previsions-rte-v2.json', 3, fetch)
+    c = cached('previsions-rte-v3.json', 3, fetch)
     SRC = 'RTE, prévisions de production (Generation Forecast)'
     def pic(prod):
         vs = [(v, t) for t, v in c.get(prod, []) if to_paris(t).date() == demain]
         return max(vs) if vs else None
     sol = pic('SOLAR')
     if not sol and not pic('WIND_ONSHORE'):
-        raise ValueError(f"prévisions RTE : rien pour demain ({sum(len(v) for v in c.values())} valeurs reçues)")
+        raise ValueError("prévisions RTE : rien pour demain (" + ' ; '.join(c.get('_notes') or []) + ')')
     jour_d = f"{'1er' if demain.day == 1 else demain.day} {MOIS_LONG[demain.month - 1]}"
     if sol and sol[0] > 0:
         v, t = sol
