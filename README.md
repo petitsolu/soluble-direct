@@ -69,7 +69,7 @@ tests/               tests des sources sur fichiers d'exemple
 | Registre de preuve de covoiturage (via le tableau de bord des mobilités durables) | ODbL |
 | Index de l'égalité professionnelle (Egapro, ministère du Travail) | données publiques |
 | Ember, données mensuelles sur l'électricité | CC BY 4.0 |
-| RTE, Écowatt (si la clé RTE est installée) | conditions du portail Data RTE |
+| RTE, Écowatt (si la clé RTE est installée) | données publiques RTE, réutilisation libre avec mention de la source |
 | Météo-France, vigilance météorologique (si la clé Météo-France est installée) | Licence Ouverte 2.0 |
 | SDES, tableau de bord des mobilités durables (voitures, vélo) | ODbL (vélo : © contributeurs OpenStreetMap) |
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
