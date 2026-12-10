@@ -2336,7 +2336,7 @@ def publier_jour(out):
     ecrire('jour/rss.xml', rss)
     recap = {'date': today.isoformat(), 'date_long': date_long, 'genere': out['generated'], 'url': url_j, 'ok': ok,
              'raison': '' if ok else f"pas assez de faits sûrs ce soir ({len(faits)} faits, {pannes} sources en panne)",
-             'posts': posts, 'longueurs': {k: len(v) for k, v in posts.items()},
+             'posts': posts, 'longueurs': {k: (len(v) - len(url_j) + 23 + sum(1 for ch in v if ord(ch) >= 0x1F000) if k == 'x' else len(v)) for k, v in posts.items()},  # X : lien = 23 signes, émoji = 2
              'faits': [{'pol': e['pol'], 'texte': phrase(e), 'source': e['src'], 'quand': e['w']} for e in faits]}
     ecrire('jour/recap.json', json.dumps(recap, ensure_ascii=False, indent=1))
     # le plan du site et llms.txt connaissent les récaps
