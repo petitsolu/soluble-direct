@@ -102,11 +102,19 @@ def fake_open(req, timeout=60):
     if u == B.MF_VIGI: assert req.get_header('Apikey') == 'k'; return R(json.dumps(vigi).encode())
     if u == B.RTE_TOKEN: return R(b'{"access_token": "t"}')
     if 'ecowatt' in u: return R(json.dumps(eco).encode())
+    if u.startswith(B.RTE_PREVI):
+        d1 = today + dt.timedelta(days=1)
+        pic = 9500 if 'SOLAR' in u else 4200
+        return R(json.dumps({'forecasts': [{'type': 'D-1', 'values': [
+            {'start_date': f'{d1}T{h:02d}:00:00+01:00', 'end_date': f'{d1}T{h:02d}:30:00+01:00', 'value': pic - abs(13 - h) * 700 if 'SOLAR' in u else pic}
+            for h in range(24)]}]}).encode())
     raise AssertionError(u)
 U.urlopen = fake_open
 os.environ.update(METEOFRANCE_KEY='k', RTE_ID='i', RTE_SECRET='s')
 n = run(B.vigilance_meteo); assert n[0]['b'] == '2' and {e['p'] for e in n[1:]} == {'Gironde', 'Finistère'}, n
 n = run(B.ecowatt); assert n[0]['b'] == 'Vert' and '11h à 16h' in n[0]['c'], n
+B._RTE_JETON.clear()
+n = run(B.previsions); assert n[0]['b'] == '9,5 GW' and '13h' in n[0]['t'] and n[1]['b'] == '8,4 GW', n
 print('OK clés')
 
 # --- récap du soir : page, archives, RSS et posts dans les limites de chaque réseau
