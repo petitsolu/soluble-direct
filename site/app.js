@@ -53,7 +53,7 @@
     ['indice pollen', 'Atmo France et observatoires régionaux, indice pollen communal', 'https://www.atmo-france.org/', 'ODbL'],
     ['BNVD', "BNVD, ventes de produits phytopharmaceutiques (Hub'Eau, OFB et BRGM)", 'https://hubeau.eaufrance.fr/page/api-vente-achat-phyto', 'Licence Ouverte 2.0'],
     ['Onde', "OFB, Observatoire national des étiages Onde (Hub'Eau)", 'https://hubeau.eaufrance.fr/page/api-ecoulement', 'Licence Ouverte 2.0'],
-    ['Global Forest Watch', 'Global Forest Watch, alertes intégrées de perte de forêt (UMD/GLAD, WUR)', 'https://www.globalforestwatch.org/', 'CC BY 4.0'],
+    ['Global Forest Watch', 'Global Nature Watch (ex-Global Forest Watch), alertes intégrées de perte de forêt (UMD/GLAD, WUR)', 'https://globalnaturewatch.org/', 'CC BY 4.0'],
     ['ma cantine', 'ma cantine, cantines et objectifs EGalim', 'https://www.data.gouv.fr/datasets/685a99a9e3d7d24940dcda3f/', 'Licence Ouverte 2.0'],
     ['Egapro', "Index de l'égalité professionnelle (Egapro)", 'https://egapro.travail.gouv.fr/', 'données publiques'],
     ['Ember', 'Ember, données mensuelles sur l’électricité', 'https://ember-energy.org/data/monthly-electricity-data/', 'CC BY 4.0'],
