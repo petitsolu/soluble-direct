@@ -1524,8 +1524,11 @@ GFW_PAYS = {'BRA': 'Brésil', 'BOL': 'Bolivie', 'COD': 'RD Congo', 'IDN': 'Indon
             'ARG': 'Argentine', 'ECU': 'Équateur', 'GUY': 'Guyana', 'SUR': 'Suriname', 'GUF': 'Guyane', 'MDG': 'Madagascar', 'CAF': 'Centrafrique'}
 GFW_EN = {'BRA': 'Brazil', 'IDN': 'Indonesia', 'COL': 'Colombia', 'PER': 'Peru', 'PRY': 'Paraguay'}  # pays placés sur la carte du monde
 def deforestation(L):
-    cle = os.environ.get('GFW_KEY', '').strip()
+    cle = os.environ.get('GFW_KEY', '').strip().strip('"\'')
     if not cle: return  # clé Global Forest Watch pas encore créée : la source est simplement absente
+    import re as _r
+    if not _r.fullmatch(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', cle):  # jamais la clé elle-même dans le diagnostic
+        raise ValueError(f"le secret GFW_KEY n'a pas la forme d'une clé (36 caractères attendus, {len(cle)} reçus)")
     today = dt.date.today()
     y = today.year if today >= dt.date(today.year, 2, 1) else today.year - 1
     fin = today - dt.timedelta(days=7) if y == today.year else dt.date(y, 12, 31)  # les derniers jours ne sont pas encore confirmés
@@ -1533,7 +1536,12 @@ def deforestation(L):
         sql = ("SELECT iso, SUM(alert_area__ha) AS ha FROM data WHERE gfw_integrated_alerts__date >= '%s' AND gfw_integrated_alerts__date <= '%s' "
                "AND gfw_integrated_alerts__confidence IN ('high', 'highest') AND is__umd_regional_primary_forest_2001 = true GROUP BY iso") % (d0, d1)
         req = urllib.request.Request(GFW + urllib.parse.urlencode({'sql': sql}), headers={'x-api-key': cle, 'User-Agent': UA, 'Accept': 'application/json'})
-        with urllib.request.urlopen(req, timeout=120) as r: d = json.loads(r.read(5_000_000))
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r: d = json.loads(r.read(5_000_000))
+        except urllib.error.HTTPError as e:  # on garde le message du serveur pour comprendre la panne
+            try: msg = json.loads(e.read(2000)).get('message', '')
+            except Exception: msg = ''
+            raise ConnectionError(f"Global Forest Watch HTTP {e.code} : {str(msg)[:160]}") from None
         return {x['iso']: num(x.get('ha')) for x in d.get('data') or [] if x.get('iso')}
     def fetch():
         un_an = lambda d: d.replace(year=d.year - 1) if not (d.month == 2 and d.day == 29) else d.replace(year=d.year - 1, day=28)
@@ -1542,22 +1550,23 @@ def deforestation(L):
     D = cached('gfw.json', 24, fetch)
     tot, prev = sum(D['cur'].values()), sum(D['prev'].values())
     if not 1e4 < tot < 5e7: raise Incoherent(f'alertes forêt : {tot} ha')
-    SRC = 'Global Forest Watch, alertes intégrées (UMD/GLAD, WUR)'
+    SRC = 'Global Nature Watch (ex-Global Forest Watch), alertes intégrées (UMD/GLAD, WUR)'
     periode = f"depuis le 1er janvier {y}" if y == today.year else f"en {y}"
     top = sorted(D['cur'].items(), key=lambda kv: -kv[1])[:3]
     noms = ', '.join(GFW_PAYS.get(k, k) for k, _ in top)
-    comp = f" {signe(pct(tot, prev))} par rapport à la même période de {y - 1}." if prev else ''
+    comparable = prev and 1 / 3 < tot / prev < 3  # la couche a changé de méthode en 2025 : pas de comparaison à travers ce saut
+    comp = f" {signe(pct(tot, prev))} par rapport à la même période de {y - 1}." if comparable else ''
     ha = lambda v: fr(v / 1e6, 2) + ' M ha' if v >= 1e6 else fr(v) + ' ha'
-    add('mo', 'foret', 'Monde (tropiques)', ha(tot), f"de forêts tropicales primaires signalés par des alertes satellites de perte de forêt {periode}.",
-        f"Alertes de confiance haute.{comp} Pays les plus touchés : {noms}.", SRC, f"jusqu'au {dfr(fin.isoformat())}",
+    add('mo', 'foret', 'Monde (tropiques)', ha(tot), f"de forêts tropicales primaires touchés par des perturbations repérées par satellite {periode}.",
+        f"Coupes, feux, tempêtes… : alertes de confiance haute, pas toutes définitives.{comp} Pays les plus touchés : {noms}.", SRC, f"jusqu'au {dfr(fin.isoformat())}",
         th='vivant', pol='no')
     for iso, v in top + [kv for kv in D['cur'].items() if kv[0] in GFW_EN and kv not in top]:
         P = L['pays'].get(GFW_EN.get(iso, ''))
         if not P or not P.get('mo') or v < 1000: continue
         pv = D['prev'].get(iso, 0)
-        add('mo', 'foret', P['fr'], ha(v), f"de forêt primaire signalés par des alertes de perte de forêt {periode}.",
-            (f"{signe(pct(v, pv))} par rapport à la même période de {y - 1}. " if pv else '') + "Alertes satellites de confiance haute.",
-            SRC, f"jusqu'au {dfr(fin.isoformat())}", P['mo'], P.get('mo_id'), th='vivant', pol='no' if not pv or v >= pv else 'go')
+        add('mo', 'foret', P['fr'], ha(v), f"de forêt primaire touchés par des perturbations repérées par satellite {periode}.",
+            (f"{signe(pct(v, pv))} par rapport à la même période de {y - 1}. " if pv and 1 / 3 < v / pv < 3 else '') + "Coupes, feux, tempêtes… : alertes de confiance haute.",
+            SRC, f"jusqu'au {dfr(fin.isoformat())}", P['mo'], P.get('mo_id'), th='vivant', pol='no' if not pv or v >= pv or not 1 / 3 < v / pv < 3 else 'go')
 
 # ---------------------------------------------------------------- EAU : petits cours d'eau à sec (Observatoire national des étiages, OFB, via Hub'Eau)
 ONDE = 'https://hubeau.eaufrance.fr/api/v1/ecoulement/observations.csv'
