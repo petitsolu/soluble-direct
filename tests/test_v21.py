@@ -131,4 +131,11 @@ assert len(r['posts']['bluesky']) <= 300 and len(r['posts']['threads']) <= 500
 assert '🟢' in r['posts']['x'] and '🔴' in r['posts']['x'], r['posts']['x']
 assert os.path.exists(os.path.join(B.SITE, 'jour', r['date'], 'index.html')) and '/jour/' in open(os.path.join(B.SITE, 'sitemap.xml')).read()
 for k, v in r['posts'].items(): print('---', k, len(v)); print(v)
+pg = open(os.path.join(B.SITE, 'jour', r['date'], 'index.html'), encoding='utf-8').read()
+assert 'href="mailto:?subject=' in pg and 'Simon%20Icard' in pg and 'open.spotify.com' in pg and 'threads.com/intent/post' in pg, 'bloc partage'
+assert '<script' not in pg.split('</head>')[1], 'pas de script dans la page du récap'
+import urllib.parse as UP, re as RE
+corps = UP.unquote(RE.search(r'body=([^"]+)"', pg).group(1).replace('&amp;', '&'))
+print('--- mail (' + str(len(RE.search(r'href="(mailto:[^"]+)"', pg).group(1))) + ' car. encodés)'); print(corps)
+open('/tmp/recap-test.html', 'w', encoding='utf-8').write(pg)
 print('OK récap')
