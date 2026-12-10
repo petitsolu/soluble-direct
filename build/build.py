@@ -1978,17 +1978,17 @@ def ember_mois(L):
             (f"{fr(p, 1)} % en {mois(f'{int(d[:4]) - 1}{d[4:]}')}. " if p is not None else '')
             + (f"Solaire : {fr(cur['Solar'], 1)} %. " if 'Solar' in cur else '') + (f"Éolien : {fr(cur['Wind'], 1)} %." if 'Wind' in cur else ''),
             SRC, mois(d), th='energie', pol='go' if p is None or v >= p else 'no')
-    pays = []
-    for zone, m in c.items():
-        if zone in L['pays'] and m:
-            d = max(m)
-            if 'Solar' in m[d]: pays.append((m[d]['Solar'], zone, d))
+    # classement du solaire : seulement les pays publiés pour le même mois, le plus récent couvert par la plupart
+    derniers = collections.Counter(max(m) for z, m in c.items() if z in L['pays'] and m)
+    if not derniers: return
+    dref = max(d for d, n in derniers.items() if n >= max(derniers.values()) / 2)
+    pays = [(m[dref]['Solar'], zone, dref) for zone, m in c.items() if zone in L['pays'] and 'Solar' in m.get(dref, {})]
     for v, zone, d in sorted(pays, reverse=True)[:6]:
         P = L['pays'][zone]
         for s in ('eu', 'mo'):
             if P['scales'] in (s, 'both'):
                 add(s, 'solaire', P['fr'], fr(v, 1) + ' %', f"de l'électricité du pays venait du soleil en {mois(d)}.",
-                    "Part mensuelle : elle culmine en été et baisse en hiver.", SRC, mois(d), P[s], P[s + '_id'], th='energie', pol='go')
+                    f"Classement des pays publiés pour {mois(d)}. La part solaire varie beaucoup selon la saison.", SRC, mois(d), P[s], P[s + '_id'], th='energie', pol='go')
                 break
 
 # ---------------------------------------------------------------- ÉNERGIE : Écowatt, la météo de l'électricité (RTE) — clé gratuite, facultative
