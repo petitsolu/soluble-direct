@@ -22,7 +22,7 @@ OWID_E = 'https://raw.githubusercontent.com/owid/energy-data/master/owid-energy-
 OWID_C = 'https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv'
 MAX_BYTES = 40_000_000          # garde-fou : on refuse une réponse anormalement grosse
 UA = 'csoluble-direct/1.0 (+https://csoluble.media)'
-KINDS = {'vigilance', 'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
+KINDS = {'vigilance', 'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ', 'pesticide', 'pollen'}
 THEMES = {'air', 'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
 POLS = {'go', 'no', 'info'}
 
@@ -762,8 +762,8 @@ PULSE = 'https://sites.ecmwf.int/data/climatepulse/data/series/'
 def climate_pulse(L):
     SRC = 'Copernicus C3S / ECMWF, Climate Pulse (ERA5)'
     done = 0
-    for fichier, quoi, ou in [('era5_daily_series_2t_global.csv', "de l'air à la surface de la Terre", 'Monde'),
-                              ('era5_daily_series_sst_60S-60N_ocean.csv', 'de la surface des océans', 'Océans (60° S – 60° N)')]:
+    for fichier, quoi, moy, ou in [('era5_daily_series_2t_global.csv', "dans l'air à la surface de la Terre", "Moyenne de l'air à la surface du globe", 'Monde'),
+                                   ('era5_daily_series_sst_60S-60N_ocean.csv', 'à la surface des océans', 'Moyenne des océans entre 60° S et 60° N', 'Océans (60° S – 60° N)')]:
         try:
             rows = csv_rows(get(PULSE + fichier).decode('utf-8', 'replace'))
         except Exception:
@@ -780,16 +780,20 @@ def climate_pulse(L):
         except (ValueError, TypeError):
             continue
         if i_pi is not None:
-            ano, ref = float(last[i_pi]), "l'ère préindustrielle (1850-1900)"
+            ano, pi = float(last[i_pi]), True
         elif i_91 is not None:
-            ano, ref = float(last[i_91]), 'la moyenne 1991-2020'
+            ano, pi = float(last[i_91]), False
         else:
             continue
         signe = '+' if ano >= 0 else '−'
-        ctx = (f"Température moyenne {quoi} ce jour-là : {fr(val, 2)} °C. " if val is not None else '') + \
-              ("Donnée provisoire, consolidée dans les jours qui suivent." if 'prelim' in ','.join(last).lower() else "Réanalyse ERA5, à deux jours du temps réel.")
-        add('mo', 'temperature', ou, f"{signe}{fr(abs(ano), 2)} °C", f"par rapport à {ref} : température moyenne {quoi}.",
-            ctx, SRC, f"{day.day} {MOIS[day.month-1]} {day.year}", th='climat', pol='no' if ano > 0 else 'info')
+        plus = 'au-dessus' if ano >= 0 else 'en dessous'
+        texte = (f"{plus} de la moyenne d'avant l'ère industrielle (1850-1900), {quoi}, ce jour-là." if pi else
+                 f"{plus} de la normale {quoi}, ce jour-là.")
+        ctx = (f"{moy} : {fr(val, 2)} °C. " if val is not None else '') + \
+              ("" if pi else "La normale (1991-2020) est déjà plus chaude qu'avant l'ère industrielle. ") + \
+              ("Donnée provisoire." if 'prelim' in ','.join(last).lower() else "")
+        add('mo', 'temperature', ou, f"{signe}{fr(abs(ano), 2)} °C", texte,
+            ctx.strip(), SRC, f"{day.day} {MOIS[day.month-1]} {day.year}", th='climat', pol='no' if ano > 0 else 'info')
         done += 1
     if not done: raise ConnectionError('Climate Pulse injoignable ou format inattendu')
 
@@ -1512,6 +1516,121 @@ def agriculture_bio(L):
         add('fr', 'champ', D['n'], ('+' if g >= 0 else '−') + fr(abs(g)) + ' ha', f"de surfaces bio en un an dans le département ({p} → {y}).",
             f"{fr(v)} ha cultivés en bio en {y}, conversion comprise.", SRC, f'bilan {y}', D['xy'], th='alimentation', pol='go' if g >= 0 else 'no')
 
+# ---------------------------------------------------------------- VIVANT : alertes de perte de forêt tropicale (Global Forest Watch, UMD/GLAD et WUR) — clé gratuite
+GFW = 'https://data-api.globalforestwatch.org/dataset/gadm__integrated_alerts__iso_daily_alerts/latest/query/json?'
+GFW_PAYS = {'BRA': 'Brésil', 'BOL': 'Bolivie', 'COD': 'RD Congo', 'IDN': 'Indonésie', 'PER': 'Pérou', 'COL': 'Colombie', 'MYS': 'Malaisie',
+            'PRY': 'Paraguay', 'VEN': 'Venezuela', 'MEX': 'Mexique', 'NIC': 'Nicaragua', 'CMR': 'Cameroun', 'AGO': 'Angola', 'MOZ': 'Mozambique',
+            'COG': 'Congo', 'GAB': 'Gabon', 'CIV': "Côte d'Ivoire", 'GHA': 'Ghana', 'LAO': 'Laos', 'MMR': 'Birmanie', 'PNG': 'Papouasie-Nouvelle-Guinée',
+            'ARG': 'Argentine', 'ECU': 'Équateur', 'GUY': 'Guyana', 'SUR': 'Suriname', 'GUF': 'Guyane', 'MDG': 'Madagascar', 'CAF': 'Centrafrique'}
+GFW_EN = {'BRA': 'Brazil', 'IDN': 'Indonesia', 'COL': 'Colombia', 'PER': 'Peru', 'PRY': 'Paraguay'}  # pays placés sur la carte du monde
+def deforestation(L):
+    cle = os.environ.get('GFW_KEY', '').strip()
+    if not cle: return  # clé Global Forest Watch pas encore créée : la source est simplement absente
+    today = dt.date.today()
+    y = today.year if today >= dt.date(today.year, 2, 1) else today.year - 1
+    fin = today - dt.timedelta(days=7) if y == today.year else dt.date(y, 12, 31)  # les derniers jours ne sont pas encore confirmés
+    def somme(d0, d1):
+        sql = ("SELECT iso, SUM(alert_area__ha) AS ha FROM data WHERE gfw_integrated_alerts__date >= '%s' AND gfw_integrated_alerts__date <= '%s' "
+               "AND gfw_integrated_alerts__confidence IN ('high', 'highest') AND is__umd_regional_primary_forest_2001 = true GROUP BY iso") % (d0, d1)
+        req = urllib.request.Request(GFW + urllib.parse.urlencode({'sql': sql}), headers={'x-api-key': cle, 'User-Agent': UA, 'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=120) as r: d = json.loads(r.read(5_000_000))
+        return {x['iso']: num(x.get('ha')) for x in d.get('data') or [] if x.get('iso')}
+    def fetch():
+        un_an = lambda d: d.replace(year=d.year - 1) if not (d.month == 2 and d.day == 29) else d.replace(year=d.year - 1, day=28)
+        return {'cur': somme(dt.date(y, 1, 1).isoformat(), fin.isoformat()),
+                'prev': somme(dt.date(y - 1, 1, 1).isoformat(), un_an(fin).isoformat())}
+    D = cached('gfw.json', 24, fetch)
+    tot, prev = sum(D['cur'].values()), sum(D['prev'].values())
+    if not 1e4 < tot < 5e7: raise Incoherent(f'alertes forêt : {tot} ha')
+    SRC = 'Global Forest Watch, alertes intégrées (UMD/GLAD, WUR)'
+    periode = f"depuis le 1er janvier {y}" if y == today.year else f"en {y}"
+    top = sorted(D['cur'].items(), key=lambda kv: -kv[1])[:3]
+    noms = ', '.join(GFW_PAYS.get(k, k) for k, _ in top)
+    comp = f" {signe(pct(tot, prev))} par rapport à la même période de {y - 1}." if prev else ''
+    ha = lambda v: fr(v / 1e6, 2) + ' M ha' if v >= 1e6 else fr(v) + ' ha'
+    add('mo', 'foret', 'Monde (tropiques)', ha(tot), f"de forêts tropicales primaires signalés par des alertes satellites de perte de forêt {periode}.",
+        f"Alertes de confiance haute.{comp} Pays les plus touchés : {noms}.", SRC, f"jusqu'au {dfr(fin.isoformat())}",
+        th='vivant', pol='no')
+    for iso, v in top + [kv for kv in D['cur'].items() if kv[0] in GFW_EN and kv not in top]:
+        P = L['pays'].get(GFW_EN.get(iso, ''))
+        if not P or not P.get('mo') or v < 1000: continue
+        pv = D['prev'].get(iso, 0)
+        add('mo', 'foret', P['fr'], ha(v), f"de forêt primaire signalés par des alertes de perte de forêt {periode}.",
+            (f"{signe(pct(v, pv))} par rapport à la même période de {y - 1}. " if pv else '') + "Alertes satellites de confiance haute.",
+            SRC, f"jusqu'au {dfr(fin.isoformat())}", P['mo'], P.get('mo_id'), th='vivant', pol='no' if not pv or v >= pv else 'go')
+
+# ---------------------------------------------------------------- EAU : petits cours d'eau à sec (Observatoire national des étiages, OFB, via Hub'Eau)
+ONDE = 'https://hubeau.eaufrance.fr/api/v1/ecoulement/observations.csv'
+def etiages(L):
+    def fetch():
+        q = urllib.parse.urlencode({'date_observation_min': (dt.date.today() - dt.timedelta(days=40)).isoformat(), 'size': 20000,
+                                    'fields': 'code_station,code_departement,date_observation,code_ecoulement'})
+        return [[r.get('code_departement') or '', (r.get('date_observation') or '')[:10], r.get('code_ecoulement') or '']
+                for r in table(get(f'{ONDE}?{q}', timeout=120))]
+    rows = cached('onde.json', 12, fetch)
+    if len(rows) < 200: raise ValueError(f"Onde : {len(rows)} observations seulement")
+    SRC = "OFB, Observatoire national des étiages Onde (Hub'Eau)"
+    par = collections.defaultdict(list)
+    for d, j, c in rows:
+        if d in L['dep'] and j and c: par[d].append((j, c))
+    deps, tot, sec, jours = [], 0, 0, []
+    for d, obs in par.items():
+        j = max(o[0] for o in obs); der = [c for jj, c in obs if jj == j]  # la dernière tournée du département
+        n, s_ = len(der), sum(1 for c in der if c in ('2', '3'))  # 2 : écoulement non visible, 3 : à sec
+        if n < 15: continue  # trop peu de stations ce jour-là pour en tirer une part
+        tot += n; sec += s_; jours.append(j); deps.append((s_ / n * 100, d, s_, n, j))
+    if tot < 300: raise ValueError('Onde : trop peu de relevés récents')
+    j0, j1 = min(jours), max(jours)
+    fj = lambda iso: dfr(iso)
+    part = sec / tot * 100
+    add('fr', 'secheresse', 'France entière', fr(part) + ' %', "des petits cours d'eau observés étaient à sec ou sans courant visible, lors des derniers relevés.",
+        f"{fr(sec)} stations sur {fr(tot)}, dans {len(deps)} départements, " + (f"entre le {fj(j0)} et le {fj(j1)}. " if j0 != j1 else f"le {fj(j1)}. ") + "Des ruisseaux de tête de bassin, que les autres réseaux de mesure suivent peu.",
+        SRC, f"relevés jusqu'au {fj(j1)}", th='eau', pol='no' if part >= 15 else 'info')
+    for v, d, s_, n, j in sorted(deps, reverse=True)[:8]:
+        if v < 25: break
+        D = L['dep'][d]
+        add('fr', 'secheresse', D['n'], fr(v) + ' %', "des petits cours d'eau observés dans le département étaient à sec ou sans courant visible.",
+            f"{s_} stations sur {n}, relevé du {fj(j)} par les agents de l'OFB.", SRC, fj(j), D['xy'], th='eau', pol='no')
+
+# ---------------------------------------------------------------- ALIMENTATION : ventes de pesticides (BNVD, via Hub'Eau, OFB et BRGM)
+PHYTO = 'https://hubeau.eaufrance.fr/api/v1/vente_achat_phyto/ventes/substances.csv'
+def pesticides(L):
+    def fetch():
+        out = {}
+        for y in range(2015, dt.date.today().year):
+            q = urllib.parse.urlencode({'type_territoire': 'National', 'annee_min': y, 'annee_max': y, 'size': 20000,
+                                        'fields': 'libelle_substance,quantite,classification,fonction'})
+            rows = table(get(f'{PHYTO}?{q}', timeout=120))
+            tot = cmr = gly = 0.0; herb = collections.defaultdict(float); subst = collections.defaultdict(float)
+            for r in rows:
+                v = num(r.get('quantite')); tot += v; subst[r.get('libelle_substance') or ''] += v
+                if 'CMR' in (r.get('classification') or ''): cmr += v
+                if (r.get('libelle_substance') or '').lower() == 'glyphosate': gly += v
+                if (r.get('fonction') or '').startswith('Herbicide'): herb[r.get('libelle_substance') or ''] += v
+            if tot <= 0: continue  # année pas encore publiée
+            out[str(y)] = {'tot': tot, 'cmr': cmr, 'gly': gly, 'gly_1er': bool(herb) and max(herb, key=herb.get).lower() == 'glyphosate',
+                           'soufre': subst.get('soufre', 0.0)}
+        return out
+    D = cached('pesticides.json', 24 * 30, fetch)
+    ys = sorted(D)
+    if len(ys) < 3: raise ValueError('ventes de pesticides : trop peu d\'années')
+    y, p = ys[-1], ys[-2]; C, P = D[y], D[p]
+    if not 20e6 < C['tot'] < 200e6: raise Incoherent(f"ventes de pesticides {C['tot']} kg")
+    SRC = "BNVD, ventes de pesticides (Hub'Eau, OFB et BRGM)"
+    t = lambda kg: fr(kg / 1000) + ' t'
+    add('fr', 'pesticide', 'France entière', t(C['tot']), f"de substances actives de pesticides vendues en {y}.",
+        f"{signe(pct(C['tot'], P['tot']))} sur un an. Le soufre, autorisé en bio, pèse {fr(C['soufre'] / C['tot'] * 100)} % de ce total.",
+        SRC, f'bilan {y}', th='alimentation', pol='no' if C['tot'] > P['tot'] else 'go')
+    pic = max(ys, key=lambda a: D[a]['cmr'])
+    add('fr', 'pesticide', 'France entière', t(C['cmr']), f"de pesticides classés cancérogènes, mutagènes ou toxiques pour la reproduction (CMR) vendus en {y}.",
+        f"{signe(pct(C['cmr'], P['cmr']))} sur un an. Record depuis 2015 : {t(D[pic]['cmr'])} en {pic}.",
+        SRC, f'bilan {y}', th='alimentation', pol='no' if C['cmr'] > P['cmr'] else 'go')
+    if C['gly'] > 0:
+        pic = max(ys, key=lambda a: D[a]['gly'])
+        add('fr', 'pesticide', 'France entière', t(C['gly']), f"de glyphosate vendues en {y}" + (", premier herbicide vendu en France." if C['gly_1er'] else "."),
+            f"{signe(pct(C['gly'], P['gly']))} sur un an. Record depuis 2015 : {t(D[pic]['gly'])} en {pic}.",
+            SRC, f'bilan {y}', th='alimentation', pol='no' if C['gly'] > P['gly'] else 'go')
+
 # ---------------------------------------------------------------- FAITS ANNUELS saisis à la main (sources publiques, mis à jour une fois par an)
 def faits_annuels(L):
     add('fr', 'foret', 'France hexagonale', '39 Mt', "de CO₂ absorbées chaque année par les forêts sur la dernière décennie, contre 63 Mt en 2005-2013.",
@@ -1868,6 +1987,39 @@ def crues(L):
             "Suivez les consignes des autorités et les prévisions sur vigicrues.gouv.fr.", SRC, w, xy, th='eau', pol='no' if n >= 3 else 'info')
 
 # ---------------------------------------------------------------- AIR : indice ATMO du jour par commune (Atmo France et observatoires régionaux)
+ATMO_POLLEN = 'https://data.atmo-france.org/geoserver/ind_pol/ows?'
+POLLENS = {'code_aul': "l'aulne", 'code_boul': 'le bouleau', 'code_oliv': "l'olivier", 'code_gram': 'les graminées',
+           'code_arm': "l'armoise", 'code_ambr': "l'ambroisie"}
+def pollen(L):
+    """Indice pollen communal d'Atmo France : rien à montrer hors saison, la source reste alors silencieuse."""
+    today = to_paris(dt.datetime.now(dt.timezone.utc).isoformat()).date()
+    q = {'service': 'WFS', 'version': '2.0.0', 'request': 'GetFeature', 'TypeNames': 'ind_pol:ind_pol', 'outputformat': 'csv',
+         'propertyName': 'code_zone,code_qual,' + ','.join(POLLENS),
+         'CQL_FILTER': f"date_ech='{today.isoformat()}' AND type_zone='commune'"}
+    rows = list(table(get(ATMO_POLLEN + urllib.parse.urlencode(q), timeout=120)))
+    if len(rows) < 1000: raise ValueError(f'indice pollen : {len(rows)} communes seulement')
+    SRC = 'Atmo France et observatoires régionaux (AASQA), indice pollen'
+    w = dfr(today.isoformat())
+    haut, taxons, par_dep, n_dep = 0, collections.Counter(), collections.defaultdict(collections.Counter), collections.Counter()
+    for r in rows:
+        d = dep_of(r.get('code_zone'))
+        q_ = int(num(r.get('code_qual')))
+        n_dep[d] += 1
+        if q_ >= 4:
+            haut += 1
+            pire = max(POLLENS, key=lambda k: num(r.get(k)))
+            taxons[pire] += 1; par_dep[d][pire] += 1
+    if not haut: return  # hors saison ou journée calme : pas de fiche
+    tx = POLLENS[taxons.most_common(1)[0][0]]
+    add('fr', 'pollen', 'France entière', fr(haut), "communes en risque pollinique élevé ou plus aujourd'hui.",
+        f"Sur {fr(len(rows))} communes suivies. Pollen le plus en cause : {tx}.", SRC, w, th='air', pol='no')
+    deps = sorted(((sum(c.values()) / n_dep[d] * 100, d, c) for d, c in par_dep.items() if d in L['dep'] and n_dep[d] >= 20), reverse=True)
+    for v, d, c in deps[:8]:
+        if v < 30: break
+        D = L['dep'][d]
+        add('fr', 'pollen', D['n'], fr(v) + ' %', "des communes du département en risque pollinique élevé ou plus aujourd'hui.",
+            f"Pollen le plus en cause : {POLLENS[c.most_common(1)[0][0]]}.", SRC, w, D['xy'], th='air', pol='no')
+
 ATMO = 'https://data.atmo-france.org/geoserver/ind/ows?'
 ATMO_QUAL = {1: 'bon', 2: 'moyen', 3: 'dégradé', 4: 'mauvais', 5: 'très mauvais', 6: 'extrêmement mauvais'}
 ATMO_POLL = {'code_pm25': 'les particules fines (PM2,5)', 'code_pm10': 'les particules (PM10)', 'code_no2': "le dioxyde d'azote",
@@ -2195,7 +2347,7 @@ JOUR_EXCLUS_K = {'crue', 'vigilance', 'micro', 'parite'}  # alertes : la carte e
 TAG = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
 EMOJI = {'go': '🟢', 'no': '🔴', 'info': '⚪'}
 NATION = {'France', 'France entière', 'France hexagonale'}
-PREP = {'de', 'des', 'du', 'd', 'à', 'au', 'aux', 'en', 'sur', 'pour', 'par', 'dans', 'contre', 'entre', 'chez', 'avec', 'sans'}
+PREP = {'de', 'des', 'du', 'd', 'à', 'au', 'aux', 'en', 'sur', 'pour', 'par', 'dans', 'contre', 'entre', 'chez', 'avec', 'sans', 'au-dessus'}
 
 def phrase(e, court=False):
     """Une phrase autonome à partir d'une fiche : « Bretagne : 32 % de l'électricité… »."""
@@ -2315,6 +2467,13 @@ h1 em{font-style:normal;color:var(--go)}
 .eps a:hover .t{text-decoration:underline}
 .tous{margin:16px 0 0;font-size:15px}
 .tous a{color:var(--go)}
+.partage{margin:40px 0 0;padding-top:22px;border-top:1px solid var(--line)}
+.partage h2{font-family:"Archivo Black",sans-serif;text-transform:uppercase;font-size:22px;line-height:1.1;margin:0 0 14px}
+.partage p{margin:0 0 12px}
+.partage .sur{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--mute);font-size:15px}
+.btn-o{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid #444;border-radius:999px;text-decoration:none;font-weight:600;font-size:15px}
+.btn-o:hover{border-color:#fff}
+.btn-o.mail{border-color:var(--go);color:var(--go)}
 .arch{margin:44px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:15px;color:var(--mute)}
 .arch a{color:var(--ink)}
 footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);color:var(--mute);font-size:14px}
@@ -2353,6 +2512,13 @@ JOUR_PAGE = """<!DOCTYPE html>
 <a class="live" href="{b}">En direct de la transition</a></header>
 <main>
 """
+
+PLATEFORMES = [('Spotify', 'https://open.spotify.com/show/11CYdR9d0vEWmaD5DHZsaH'), ('Apple Podcasts', 'https://podcasts.apple.com/fr/podcast/soluble-s/id1640003869'),
+               ('Deezer', 'https://deezer.com/show/4512867'), ('YouTube', 'https://www.youtube.com/@podcastsoluble.s'),
+               ('Toutes les plateformes', 'https://csoluble.media/link')]
+MERCI = ("Merci d'avoir pris le temps de lire ce récap. Chaque soir, il rassemble des chiffres publics et sourcés "
+         "pour voir ce qui avance et ce qui reste à faire. S'il vous a été utile, faites-le circuler : "
+         "c'est la meilleure façon de soutenir un média indépendant.\n\nSimon Icard, Soluble(s)")
 
 def publier_jour(out):
     import html
@@ -2407,6 +2573,26 @@ def publier_jour(out):
         if fs:
             H.append(f'<section class="une {fs[0]["pol"]}" aria-label="Le chiffre du jour">{fiche(fs[0], True)}</section>')
             H.append('<ul class="faits">' + ''.join(f'<li class="{e["pol"]}">{fiche(e)}</li>' for e in fs[1:]) + '</ul>')
+        if fs:  # partager, ou s'envoyer le récap par mail (liens simples : aucun script, aucun traceur)
+            q = urllib.parse.quote
+            for nb in (4, 3, 2, 1):  # un lien mailto trop long est tronqué par certaines messageries : on garde moins de faits
+                corps = (f"Le récap du soir, {dl} : ce qui avance, ce qui reste à faire.\n\n"
+                         + ''.join(f"• {phrase(e)}\n" for e in fs[:nb])
+                         + f"\nTout le récap, avec les sources : {canon}\nLa carte en direct : {SITE_URL}\n\n"
+                         + "Suivre Soluble(s), le podcast des solutions :\n" + ''.join(f"{n} : {u}\n" for n, u in PLATEFORMES)
+                         + f"\n{MERCI}\n")
+                mail = f"mailto:?subject={q(f'Le récap du soir · {dl} · Soluble(s)')}&body={q(corps)}"
+                if len(mail) <= 2000: break
+            acc = f"Le récap du soir de la transition, {dl} : ce qui avance, ce qui reste à faire. Des chiffres publics et sourcés, par Soluble(s)."
+            res = [('X', f"https://x.com/intent/tweet?text={q(acc)}&url={q(canon)}"),
+                   ('Bluesky', f"https://bsky.app/intent/compose?text={q(acc + ' ' + canon)}"),
+                   ('Threads', f"https://www.threads.com/intent/post?text={q(acc)}&url={q(canon)}"),
+                   ('LinkedIn', f"https://www.linkedin.com/sharing/share-offsite/?url={q(canon)}"),
+                   ('WhatsApp', f"https://wa.me/?text={q(acc + ' ' + canon)}")]
+            H.append('<section class="partage"><h2>Garder, partager</h2>'
+                     f'<p><a class="btn-o mail" href="{h(mail)}">M\'envoyer ce récap par mail</a></p>'
+                     '<p class="sur">Partager sur ' + ' '.join(f'<a class="btn-o" href="{h(u)}" target="_blank" rel="noopener noreferrer">{n}</a>' for n, u in res)
+                     + '</p></section>')
         H.append('<section class="carte"><h2>La transition, en direct</h2>'
                  f'<p>Ces chiffres viennent d\'une carte qui rassemble {fr(len(ev))} faits issus de données publiques, mis à jour tous les quarts d\'heure : '
                  'électricité, eau, air, climat, mobilité, alimentation, égalité… En France, en Europe et dans le monde.</p>'
@@ -2474,12 +2660,12 @@ def main():
     os.makedirs(CACHE, exist_ok=True)
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, el_nino, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
-                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio,
+                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio, pesticides, etiages, pollen, deforestation,
                  covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
         try:
             part(L)
-            if len(EV) == start and part not in (ecowatt, previsions, vigilance_meteo):  # aucune panne mais aucun fait : à surveiller
+            if len(EV) == start and part not in (ecowatt, previsions, vigilance_meteo, pollen, deforestation):  # aucune panne mais aucun fait : à surveiller
                 vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
