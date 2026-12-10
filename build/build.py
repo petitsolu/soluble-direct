@@ -2,7 +2,8 @@
 """Fabrique site/data.json à partir des données publiques.
 
 Lancé toutes les 15 minutes par GitHub Actions. Bibliothèque standard
-uniquement (aucune dépendance à installer). Aucune clé, aucun secret.
+uniquement (aucune dépendance à installer). Aucune clé, sauf une, facultative :
+la clé gratuite RTE pour Écowatt (secrets GitHub RTE_ID et RTE_SECRET), jamais écrite dans le dépôt.
 
 Sources :
   - RTE éCO2mix national et régional, temps réel (ODRÉ, Licence Ouverte 2.0)
@@ -20,8 +21,8 @@ OWID_E = 'https://raw.githubusercontent.com/owid/energy-data/master/owid-energy-
 OWID_C = 'https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv'
 MAX_BYTES = 40_000_000          # garde-fou : on refuse une réponse anormalement grosse
 UA = 'csoluble-direct/1.0 (+https://csoluble.media)'
-KINDS = {'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
-THEMES = {'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
+KINDS = {'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ'}
+THEMES = {'air', 'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
 POLS = {'go', 'no', 'info'}
 
 # ---------------------------------------------------------------- réseau
@@ -456,8 +457,15 @@ def logement(L):
 # ---------------------------------------------------------------- VIVANT : observations naturalistes (GBIF)
 GBIF = 'https://api.gbif.org/v1/occurrence/search?'
 MENACE = {'EX', 'EW', 'CR', 'EN', 'VU', 'NT', 'DD'}  # menacées, quasi menacées ou mal connues : jamais affichées
+SENSIBLES = {'Aves', 'Reptilia', 'Amphibia', 'Squamata', 'Testudines', 'Crocodylia'}
+GROUPE = {'Aves': 'Oiseau', 'Insecta': 'Insecte', 'Magnoliopsida': 'Plante', 'Liliopsida': 'Plante', 'Polypodiopsida': 'Fougère',
+          'Pinopsida': 'Conifère', 'Mammalia': 'Mammifère', 'Squamata': 'Reptile', 'Testudines': 'Tortue', 'Reptilia': 'Reptile',
+          'Amphibia': 'Amphibien', 'Arachnida': 'Araignée', 'Agaricomycetes': 'Champignon', 'Lecanoromycetes': 'Lichen',
+          'Arthoniomycetes': 'Lichen', 'Gastropoda': 'Escargot', 'Bivalvia': 'Coquillage', 'Actinopterygii': 'Poisson',
+          'Bryopsida': 'Mousse', 'Malacostraca': 'Crustacé', 'Anthozoa': 'Corail', 'Chilopoda': 'Mille-pattes', 'Diplopoda': 'Mille-pattes'}
 def vivant(L):
-    end = dt.date.today(); start = end - dt.timedelta(days=7)
+    # GBIF intègre les observations avec plusieurs semaines de retard : sur 7 jours, la récolte était vide
+    end = dt.date.today(); start = end - dt.timedelta(days=30)
     seen, n = set(), 0
     for lic in ('CC0_1_0', 'CC_BY_4_0'):  # on écarte les licences « non commerciales »
         q = {'country': 'FR', 'hasCoordinate': 'true', 'hasGeospatialIssue': 'false', 'basisOfRecord': 'HUMAN_OBSERVATION',
@@ -470,16 +478,18 @@ def vivant(L):
             if not name or name in seen or o.get('taxonRank') not in ('SPECIES', 'SUBSPECIES'): continue
             # position volontairement floutée : arrondie à 0,1° (environ 10 km), et à 0,5° (environ 50 km)
             # pour les groupes souvent visés par le braconnage ou le dérangement (oiseaux, reptiles, amphibiens, orchidées)
-            pas = 0.5 if (o.get('class') in ('Aves', 'Reptilia', 'Amphibia') or o.get('family') == 'Orchidaceae') else 0.1
+            # (GBIF classe désormais les reptiles par ordre : Squamata, Testudines, Crocodylia)
+            sensible = (o.get('class') in SENSIBLES or o.get('order') in SENSIBLES or o.get('family') == 'Orchidaceae')
+            pas = 0.5 if sensible else 0.1
             lon, lat = round(o['decimalLongitude'] / pas) * pas, round(o['decimalLatitude'] / pas) * pas
             xy = proj_fr(L, lon, lat)
             if not in_fr(xy): continue
             seen.add(name); n += 1
             day = (o.get('eventDate') or '')[:10]
             where = o.get('stateProvince') or 'France'
-            add('fr', 'espece', where, (o.get('class') or 'Espèce')[:14], f"{name} observé{'' } le {dfr(day) if len(day) == 10 else 'cette semaine'}.",
-                f"{o.get('species') or ''}. Observation de {o.get('datasetName') or 'science participative'}, position floutée à {'50' if pas == 0.5 else '10'} km.",
-                f"GBIF.org, licence {lic.replace('_', ' ').replace(' 4 0', ' 4.0').replace(' 1 0', ' 1.0')}", day or 'cette semaine', xy, th='vivant', pol='info')
+            add('fr', 'espece', where, GROUPE.get(o.get('class'), 'Espèce'), f"{name} : observation du {dfr(day)}." if len(day) == 10 else f"{name} : observation de ce mois-ci.",
+                (f"{o['species']}. " if o.get('vernacularName') and o.get('species') else '') + f"Observation de {o.get('datasetName') or 'science participative'}, position floutée à {'50' if pas == 0.5 else '10'} km.",
+                f"GBIF.org, licence {lic.replace('_', ' ').replace(' 4 0', ' 4.0').replace(' 1 0', ' 1.0')}", dfr(day) if len(day) == 10 else 'ce mois-ci', xy, th='vivant', pol='info')
             if n >= 60: return
 
 # ---------------------------------------------------------------- MOBILITÉ : CO2 du train face à l'avion et à la voiture (SNCF)
@@ -1249,6 +1259,7 @@ MOTS = {  # mots repérés dans le titre, les thèmes et la catégorie d'un épi
     'violences': ('violence', 'féminicide', 'harcèlement', 'agression'),
     'egalite': ('égalité femmes', 'égalité entre', 'féminis', 'parité', 'sexisme', 'droits des femmes', 'menstruel'),
     'alimentation': ('alimentation', 'agricult', ' bio ', 'biologique', 'cantine', 'paysan', 'manger', 'ferme'),
+    'air': ("pollution de l'air", "qualité de l'air", 'pollution atmosphérique'),
 }
 EPI = {}  # thème → épisodes (du plus récent au plus ancien)
 LISTE_EPS = []  # épisodes pour le lecteur de l'onglet Podcast (data.json → « episodes »)
@@ -1351,7 +1362,8 @@ LIENS = [('secheresse', 'fr', ['ep129', 'ep58']), ('nappe', 'fr', ['ep129', 'ep5
          ('feu', 'fr eu mo', ['ep131']), ('catnat', 'fr', ['ep95']), ('temperature', 'fr eu mo', ['ep128', 'ep133']),
          ('co2', 'fr eu mo', ['ep48']), ('voiture', 'fr eu mo', ['ep122', 'ep16']), ('borne', 'fr', ['ep122']),
          ('train', 'fr eu', ['ep3']), ('solaire', 'fr', ['ep8']), ('eolien', 'fr', ['ep8']),
-         ('enr', 'fr', ['ep8', 'ep59']), ('sobriete', 'fr', ['ep8']), ('atlas', 'fr', ['ep69']), ('espece', 'fr', ['ep69']), ('champ', 'fr', ['ep88', 'ep125'])]
+         ('enr', 'fr', ['ep8', 'ep59']), ('sobriete', 'fr', ['ep8']), ('atlas', 'fr', ['ep69']), ('espece', 'fr', ['ep69']), ('champ', 'fr', ['ep88', 'ep125']),
+         ('air', 'fr', ['ep117']), ('crue', 'fr', ['ep95', 'ep112']), ('ecowatt', 'fr', ['ep8', 'ep59'])]
 def lier_episodes():
     """Ajoute « Sur ce sujet dans Soluble(s) » aux signaux qui ont un épisode précis (liste LIENS)."""
     par_id = {r.get('id'): r for eps in EPI.values() for r in eps}
@@ -1470,7 +1482,7 @@ def faits_annuels(L):
 # ---------------------------------------------------------------- VERSION TEXTE : référencement, accessibilité, moteurs et IA
 SITE_URL = 'https://direct.csoluble.media/'
 ECHELLES = [('fr', 'France'), ('eu', 'Europe'), ('mo', 'Monde'), ('po', 'Le podcast Soluble(s)')]
-NOMS_THEMES = [('energie', 'Énergie'), ('eau', 'Eau'), ('climat', 'Climat'), ('territoires', 'Territoires'), ('logement', 'Logement'),
+NOMS_THEMES = [('energie', 'Énergie'), ('eau', 'Eau'), ('air', 'Air'), ('climat', 'Climat'), ('territoires', 'Territoires'), ('logement', 'Logement'),
                ('reemploi', 'Réemploi'), ('vivant', 'Vivant'), ('mobilite', 'Mobilité'), ('alimentation', 'Alimentation'),
                ('egalite', 'Égalité'), ('violences', 'Violences'), ('societe', 'Société')]
 POL_NOMS = {'go': 'Ça avance', 'no': 'Reste à faire', 'info': 'Constat'}
@@ -1515,16 +1527,17 @@ TETE = """<!DOCTYPE html>
 
 # Pages par thème : une adresse stable par sujet, pour les recherches (« sécheresse en direct », « parité élus chiffres »…)
 LIB_THEMES = {
-    'energie': ('Transition énergétique', "l'électricité, les renouvelables, le biométhane et les nouvelles installations"),
-    'eau': ('Eau et sécheresse', "les rivières, les nappes phréatiques et les restrictions d'eau"),
+    'energie': ('Transition énergétique', "l'électricité, les renouvelables, le biométhane, les nouvelles installations et le signal Écowatt"),
+    'eau': ('Eau, sécheresse et crues', "les rivières, les nappes phréatiques, les restrictions d'eau et la vigilance crues"),
+    'air': ("Qualité de l'air", "l'indice ATMO du jour dans les communes et les polluants en cause"),
     'climat': ('Climat', "les températures, le CO2, la banquise, les feux et les catastrophes naturelles"),
     'territoires': ('Territoires et sols', "l'artificialisation des sols, les plans climat et les forêts"),
     'logement': ('Logement et rénovation', "les diagnostics énergétiques des logements et les passoires thermiques"),
     'reemploi': ('Réemploi et réparation', "la réparation, le réemploi et l'économie circulaire"),
     'vivant': ('Biodiversité', "les espèces observées et les atlas de biodiversité des communes"),
-    'mobilite': ('Mobilité durable', "le vélo, le train, la voiture électrique et la recharge"),
-    'alimentation': ('Alimentation et agriculture bio', "l'agriculture biologique et ses surfaces"),
-    'egalite': ('Égalité femmes-hommes', "la place des femmes parmi les élus et dans les parlements"),
+    'mobilite': ('Mobilité durable', "le vélo, le train, le covoiturage, la voiture électrique et la recharge"),
+    'alimentation': ('Alimentation et agriculture bio', "l'agriculture biologique et les cantines face aux objectifs EGalim"),
+    'egalite': ('Égalité femmes-hommes', "la place des femmes parmi les élus et dans les parlements, et l'index d'égalité dans les entreprises"),
     'violences': ('Violences : chiffres et aides', "les violences enregistrées et les places d'hébergement, avec les numéros d'aide"),
     'societe': ('Société', "l'intérêt du public pour la transition et la vie démocratique")}
 PAGE = """<!DOCTYPE html>
@@ -1744,16 +1757,273 @@ def publier_textes(out):
         open(tmp, 'w', encoding='utf-8').write(txt)
         os.replace(tmp, os.path.join(SITE, nom))
 
+# ================================================================ v21 (10 déc. 2026) : nouvelles sources
+# ---------------------------------------------------------------- MOBILITÉ : covoiturage du quotidien (Registre de preuve de covoiturage, via le SDES)
+COVOIT_FR, COVOIT_DEP = DG + 'f5ac404a-935f-43fd-a363-7fa5f01a355e', DG + '444cdcad-6874-4d16-8902-3c5eb8e523ac'
+def covoiturage(L):
+    def fetch():
+        nat, dep = {}, {}
+        for r in table(get(COVOIT_FR)):
+            if r.get('geocode_country') == 'FR_METRO' and str(r.get('annee', '')).isdigit(): nat[r['annee']] = num(r.get('valeur'))
+        for r in table(get(COVOIT_DEP)):
+            d = str(r.get('geocode_departement') or '').zfill(2)
+            if str(r.get('annee', '')).isdigit(): dep[f"{d}|{r['annee']}"] = num(r.get('valeur'))
+        return {'nat': nat, 'dep': dep}
+    c = cached('covoiturage.json', 24 * 30, fetch)
+    SRC = 'Registre de preuve de covoiturage (tableau de bord des mobilités durables)'
+    CTX = "Trajets réservés sur une plateforme de covoiturage du quotidien. Le covoiturage entre voisins ou collègues, sans application, n'est pas compté."
+    ys = sorted(c['nat'])
+    if not ys: raise ValueError('covoiturage : aucune année nationale')
+    y, v = ys[-1], c['nat'][ys[-1]]
+    if v < 1e6: raise Incoherent(f'covoiturage : {v} trajets en {y}, invraisemblable')
+    p = c['nat'].get(str(int(y) - 1))
+    add('fr', 'covoit', 'France hexagonale', fr(v / 1e6, 1) + ' millions', f"de trajets en covoiturage du quotidien en {y}.",
+        (f"{signe(pct(v, p))} par rapport à {int(y) - 1} ({fr(p / 1e6, 1)} millions). " if p else '') + CTX,
+        SRC, f'bilan {y}', th='mobilite', pol='go' if not p or v >= p else 'no')
+    rows = [(n, k.split('|')[0]) for k, n in c['dep'].items() if k.endswith('|' + y) and k.split('|')[0] in L['dep']]
+    for n, d in sorted(rows, reverse=True)[:5]:
+        D, prev = L['dep'][d], c['dep'].get(f"{d}|{int(y) - 1}")
+        add('fr', 'covoit', D['n'], fr(n), f"trajets en covoiturage du quotidien au départ du département en {y}.",
+            (f"{signe(pct(n, prev))} en un an. " if prev else '') + "Les aides locales au covoiturage pèsent beaucoup sur ces chiffres.",
+            SRC, f'bilan {y}', D['xy'], th='mobilite', pol='go' if not prev or n >= prev else 'no')
+    hausses = sorted(((pct(n, c['dep'][f"{d}|{int(y) - 1}"]), d, n) for n, d in rows
+                      if c['dep'].get(f"{d}|{int(y) - 1}", 0) >= 5000), reverse=True)
+    for g, d, n in hausses[:3]:
+        if g <= 0: break
+        D = L['dep'][d]
+        add('fr', 'covoit', D['n'], signe(g), f"de trajets en covoiturage du quotidien en {y} par rapport à {int(y) - 1}.",
+            f"{fr(n)} trajets au départ du département. " + CTX, SRC, f'bilan {y}', D['xy'], th='mobilite', pol='go')
+
+# ---------------------------------------------------------------- EAU : vigilance crues en direct (Vigicrues)
+VIGICRUES = 'https://www.vigicrues.gouv.fr/services/1/InfoVigiCru.geojson/'
+CRUE_NIV = {2: ('Jaune', "risque de crue ou de montée rapide des eaux, sans dommages importants attendus : vigilance pour les activités exposées."),
+            3: ('Orange', "risque de crue génératrice de débordements importants, avec des effets possibles sur les personnes et les biens."),
+            4: ('Rouge', "risque de crue majeure : menace directe et généralisée pour la sécurité des personnes et des biens.")}
+def crues(L):
+    d = json.loads(get(VIGICRUES))
+    feats = d.get('features') or []
+    if len(feats) < 100: raise Incoherent(f'vigicrues : {len(feats)} tronçons seulement')
+    quand = d.get('DtHrInfoVigiCru') or ''
+    try: w = f"{jour(quand)}, {hh(quand)}"
+    except ValueError: raise ValueError(f'vigicrues : date illisible {quand!r}')
+    SRC = 'Vigicrues, vigilance crues (Service central Vigicrues, ministère de la Transition écologique)'
+    niv = [(int(num((f.get('properties') or {}).get('NivInfViCr'))), f) for f in feats]
+    alerte = sorted(((n, f) for n, f in niv if n in CRUE_NIV), key=lambda x: -x[0])
+    if not alerte:
+        add('fr', 'crue', 'France entière', 'Vert', f"sur les {fr(len(feats))} tronçons de rivière surveillés par l'État : aucune vigilance crue.",
+            "La carte de vigilance crues est mise à jour au moins deux fois par jour, et plus souvent en cas de crue.", SRC, w, th='eau', pol='info')
+        return
+    cpt = collections.Counter(n for n, _ in alerte)
+    detail = ', '.join(f"{cpt[k]} en {CRUE_NIV[k][0].lower()}" for k in (4, 3, 2) if cpt[k])
+    add('fr', 'crue', 'France entière', fr(len(alerte)), f"tronçons de rivière en vigilance crue sur {fr(len(feats))} surveillés par l'État.",
+        f"Dont {detail}. Consignes et prévisions sur vigicrues.gouv.fr.", SRC, w, th='eau', pol='no' if cpt[3] or cpt[4] else 'info')
+    for n, f in alerte[:20]:
+        pr, g = f.get('properties') or {}, f.get('geometry') or {}
+        pts = [p for line in (g.get('coordinates') or []) for p in line] if g.get('type') == 'MultiLineString' else (g.get('coordinates') or [])
+        if not pts: continue
+        lon, lat = pts[len(pts) // 2][:2]
+        xy = proj_fr(L, lon, lat)
+        if not in_fr(xy): continue
+        couleur, sens = CRUE_NIV[n]
+        add('fr', 'crue', str(pr.get('lbentcru') or 'Cours d\'eau')[:60], couleur, f"Vigilance crue {couleur.lower()} : {sens}",
+            "Suivez les consignes des autorités et les prévisions sur vigicrues.gouv.fr.", SRC, w, xy, th='eau', pol='no' if n >= 3 else 'info')
+
+# ---------------------------------------------------------------- AIR : indice ATMO du jour par commune (Atmo France et observatoires régionaux)
+ATMO = 'https://data.atmo-france.org/geoserver/ind/ows?'
+ATMO_QUAL = {1: 'bon', 2: 'moyen', 3: 'dégradé', 4: 'mauvais', 5: 'très mauvais', 6: 'extrêmement mauvais'}
+ATMO_POLL = {'code_pm25': 'les particules fines (PM2,5)', 'code_pm10': 'les particules (PM10)', 'code_no2': "le dioxyde d'azote",
+             'code_o3': "l'ozone", 'code_so2': 'le dioxyde de soufre'}
+def air(L):
+    today = to_paris(dt.datetime.now(dt.timezone.utc).isoformat()).date()
+    rows, jour_ = [], None
+    for jj in (today, today - dt.timedelta(days=1)):
+        q = {'service': 'WFS', 'version': '2.0.0', 'request': 'GetFeature', 'TypeNames': 'ind_atmo_2021', 'outputformat': 'csv',
+             'propertyName': 'code_zone,code_qual,code_no2,code_o3,code_pm10,code_pm25,code_so2,source',
+             'CQL_FILTER': f"date_ech='{jj.isoformat()}' AND type_zone='commune'"}
+        rows = list(table(get(ATMO + urllib.parse.urlencode(q), timeout=120)))
+        if len(rows) > 1000: jour_ = jj; break
+    if not jour_: raise ValueError(f'indice ATMO : {len(rows)} communes seulement')
+    SRC = 'Atmo France et observatoires régionaux (AASQA), indice ATMO'
+    w = dfr(jour_.isoformat())
+    qual = collections.Counter(); sources = set(); mauvais = collections.defaultdict(list)
+    for r in rows:
+        q_ = int(num(r.get('code_qual')))
+        if q_ not in ATMO_QUAL: continue
+        qual[q_] += 1; sources.add(r.get('source') or '')
+        if q_ >= 3:
+            pire = max(ATMO_POLL, key=lambda k: num(r.get(k)))
+            mauvais[dep_of(r.get('code_zone'))].append((q_, pire))
+    tot = sum(qual.values())
+    if tot < 1000: raise Incoherent(f'indice ATMO : {tot} communes lisibles')
+    bon = qual[1] + qual[2]; bad = tot - bon
+    add('fr', 'air', 'France', fr(bon / tot * 100, 1) + ' %', f"des communes suivies ont un air bon ou moyen ce jour-là, selon l'indice ATMO.",
+        f"{fr(tot)} communes, {len(sources)} observatoires régionaux. Dégradé ou pire : {fr(bad)} communes. Tous les observatoires ne publient pas chaque jour dans le flux national.",
+        SRC, w, th='air', pol='info' if bad / tot < 0.05 else 'no')
+    for d, lst in sorted(mauvais.items(), key=lambda kv: -len(kv[1]))[:6]:
+        if d not in L['dep'] or len(lst) < 3: continue
+        D = L['dep'][d]
+        pire = collections.Counter(p for _, p in lst).most_common(1)[0][0]
+        niv = ATMO_QUAL[max(q_ for q_, _ in lst)]
+        add('fr', 'air', D['n'], fr(len(lst)), f"communes du département avec un air dégradé ou pire ce jour-là (jusqu'à « {niv} »).",
+            f"Polluant en cause le plus souvent : {ATMO_POLL[pire]}. Conseils du jour auprès de l'observatoire régional de la qualité de l'air.",
+            SRC, w, D['xy'], th='air', pol='no')
+
+# ---------------------------------------------------------------- ALIMENTATION : cantines et objectifs EGalim (ma cantine, ministère de l'Agriculture)
+CANTINES_REG = DG + '01655eed-967c-4158-a87c-6d450d371511'
+def cantines(L):
+    def fetch():
+        out = {}
+        for r in table(get(CANTINES_REG)):
+            y = str(r.get('date_mesure') or '')[:4]
+            code = str(r.get('geocode_region') or '').zfill(2)
+            if y.isdigit(): out[f'{code}|{y}'] = [num(r.get('numerateur')), num(r.get('denominateur')), r.get('libelle_region') or code]
+        return out
+    c = cached('cantines.json', 24 * 30, fetch)
+    SRC = "ma cantine, ministère de l'Agriculture (via Ecolab)"
+    ys = sorted({k.split('|')[1] for k in c})
+    if not ys: raise ValueError('cantines : aucune année')
+    y = ys[-1]
+    n = sum(v[0] for k, v in c.items() if k.endswith('|' + y)); t = sum(v[1] for k, v in c.items() if k.endswith('|' + y))
+    if t < 1000: raise Incoherent(f'cantines : {t} déclarations en {y}')
+    p = None
+    if len(ys) > 1:
+        n0 = sum(v[0] for k, v in c.items() if k.endswith('|' + ys[-2])); t0 = sum(v[1] for k, v in c.items() if k.endswith('|' + ys[-2]))
+        p = n0 / t0 * 100 if t0 else None
+    v = n / t * 100
+    add('fr', 'cantine', 'France', fr(v) + ' %', f"des cantines qui déclarent leurs achats atteignent les objectifs de la loi EGalim ({y}).",
+        f"Objectif : 50 % de produits durables et de qualité, dont 20 % de bio. {fr(t)} cantines ont déclaré"
+        + (f" ; {fr(p)} % un an plus tôt." if p is not None else '.'), SRC, f'bilan {y}', th='alimentation', pol='no' if v < 50 else 'go')
+    regs = sorted(((v_[0] / v_[1] * 100, k.split('|')[0], v_[2]) for k, v_ in c.items() if k.endswith('|' + y) and v_[1] >= 100 and k.split('|')[0] in L['reg']),
+                  reverse=True)
+    for val, code, nom in regs[:3] + [r for r in regs[-2:] if r not in regs[:3]]:
+        add('fr', 'cantine', nom, fr(val) + ' %', f"des cantines déclarantes de la région respectent les objectifs EGalim ({y}).",
+            "50 % de produits durables dont 20 % de bio. Seules les cantines qui déclarent leurs achats sur ma cantine sont comptées.",
+            SRC, f'bilan {y}', L['reg'][code], 'R' + code, th='alimentation', pol='no' if val < 50 else 'go')
+
+# ---------------------------------------------------------------- ÉGALITÉ : index d'égalité professionnelle (Egapro, ministère du Travail)
+EGAPRO = 'https://egapro.travail.gouv.fr/api/stats'
+NAF = {'A': 'agriculture', 'B': 'industries extractives', 'C': 'industrie manufacturière', 'D': "énergie", 'E': "eau et déchets",
+       'F': 'construction', 'G': 'commerce', 'H': 'transports', 'I': 'hébergement et restauration', 'J': 'information et communication',
+       'K': 'finance et assurance', 'L': 'immobilier', 'M': 'activités scientifiques et techniques', 'N': 'services administratifs et de soutien',
+       'O': 'administration publique', 'P': 'enseignement', 'Q': 'santé et action sociale', 'R': 'arts et spectacles', 'S': 'autres services'}
+def egapro(L):
+    def fetch():
+        an = dt.date.today().year; ans = {}
+        for y in range(an - 5, an + 1):
+            r = json.loads(get(f'{EGAPRO}?year={y}'))
+            if r.get('avg'): ans[str(y)] = round(num(r['avg']), 2)
+        if not ans: return {}
+        y = max(ans); sect = {}
+        for s in NAF:
+            r = json.loads(get(f'{EGAPRO}?year={y}&section_naf={s}'))
+            if r.get('avg') and num(r.get('count')) >= 200: sect[s] = [round(num(r['avg']), 2), int(num(r['count']))]
+        return {'ans': ans, 'sect': sect}
+    c = cached('egapro.json', 24 * 30, fetch)
+    SRC = "Index de l'égalité professionnelle (Egapro, ministère du Travail)"
+    ys = sorted(c['ans']); y = ys[-1]; v = c['ans'][y]
+    if not 50 <= v <= 100: raise Incoherent(f'egapro : moyenne {v}')
+    add('fr', 'salaire', 'France', fr(v, 1) + '/100', f"note moyenne des entreprises à l'index d'égalité femmes-hommes ({y}).",
+        (f"{fr(c['ans'][ys[0]], 1)} en {ys[0]}. " if len(ys) > 1 else '') + "Note publiée chaque année par les entreprises d'au moins 50 salariés. "
+        "Critiquée pour sa bienveillance, elle doit évoluer avec la directive européenne sur la transparence des salaires.",
+        SRC, f'déclarations {y}', th='egalite', pol='info')
+    for s, (val, n) in sorted(c['sect'].items(), key=lambda kv: kv[1][0])[:2]:
+        add('fr', 'salaire', 'France', fr(val, 1) + '/100', f"note moyenne du secteur « {NAF[s]} » à l'index d'égalité femmes-hommes, parmi les plus basses ({y}).",
+            f"{fr(n)} entreprises du secteur. Moyenne tous secteurs : {fr(v, 1)}/100.", SRC, f'déclarations {y}', th='egalite', pol='no')
+
+# ---------------------------------------------------------------- EUROPE ET MONDE : électricité du dernier mois connu (Ember, données mensuelles)
+EMBER_MOIS = 'https://files.ember-energy.org/public-downloads/generation/outputs/release_generation_monthly_global.csv'
+def ember_mois(L):
+    def fetch():
+        rows = stream_csv(EMBER_MOIS, cap=900_000_000)
+        cols = {k.lower().strip(): k for k in (rows.fieldnames or [])}
+        def col(*noms):
+            for n in noms:
+                if n in cols: return cols[n]
+            raise ValueError(f'Ember : colonnes inattendues {list(cols)[:20]}')
+        A, D, V, U, X = col('area', 'country', 'entity'), col('date'), col('variable'), col('unit'), col('value')
+        out = {}
+        for r in rows:
+            if r.get(U) != '%' or r.get(V) not in ('Renewables', 'Clean', 'Solar', 'Wind'): continue
+            d = str(r.get(D) or '')[:7]
+            if len(d) == 7: out.setdefault(r.get(A) or '?', {}).setdefault(d, {})[r[V]] = round(num(r.get(X)), 1)
+        # on ne garde que les 14 derniers mois de chaque pays : de quoi comparer à l'an passé
+        return {a: dict(sorted(m.items())[-14:]) for a, m in out.items()}
+    c = cached('ember-mois.json', 24 * 7, fetch)
+    if 'World' not in c: raise ValueError(f'Ember : pas de ligne « World » ({len(c)} zones)')
+    SRC = 'Ember, données mensuelles sur l’électricité'
+    def mois(d): y, m = d.split('-'); return f"{MOIS_LONG[int(m) - 1]} {y}"
+    for zone, s, place in (('World', 'mo', 'Monde'), ('EU', 'eu', 'Union européenne')):
+        m = c.get(zone) or {}
+        if not m: continue
+        d = max(m); cur = m[d]; avant = m.get(f"{int(d[:4]) - 1}{d[4:]}", {})
+        if 'Renewables' not in cur: continue
+        v, p = cur['Renewables'], avant.get('Renewables')
+        add(s, 'enr', place, fr(v, 1) + ' %', f"de l'électricité produite en {mois(d)} venait des renouvelables.",
+            (f"{fr(p, 1)} % en {mois(f'{int(d[:4]) - 1}{d[4:]}')}. " if p is not None else '')
+            + (f"Solaire : {fr(cur['Solar'], 1)} %. " if 'Solar' in cur else '') + (f"Éolien : {fr(cur['Wind'], 1)} %." if 'Wind' in cur else ''),
+            SRC, mois(d), th='energie', pol='go' if p is None or v >= p else 'no')
+    pays = []
+    for zone, m in c.items():
+        if zone in L['pays'] and m:
+            d = max(m)
+            if 'Solar' in m[d]: pays.append((m[d]['Solar'], zone, d))
+    for v, zone, d in sorted(pays, reverse=True)[:6]:
+        P = L['pays'][zone]
+        for s in ('eu', 'mo'):
+            if P['scales'] in (s, 'both'):
+                add(s, 'solaire', P['fr'], fr(v, 1) + ' %', f"de l'électricité du pays venait du soleil en {mois(d)}.",
+                    "Part mensuelle : elle culmine en été et baisse en hiver.", SRC, mois(d), P[s], P[s + '_id'], th='energie', pol='go')
+                break
+
+# ---------------------------------------------------------------- ÉNERGIE : Écowatt, la météo de l'électricité (RTE) — clé gratuite, facultative
+RTE_TOKEN = 'https://digital.iservices.rte-france.com/token/oauth/'
+RTE_ECOWATT = 'https://digital.iservices.rte-france.com/open_api/ecowatt/{v}/signals'
+ECOWATT = {0: ('Vert +', 'go', "Électricité très peu carbonée : bon moment pour les usages qu'on peut décaler."),
+           1: ('Vert', 'go', "Pas de tension sur le réseau électrique."),
+           2: ('Orange', 'no', "Réseau tendu : décaler le lave-linge, le four ou la recharge, baisser un peu le chauffage."),
+           3: ('Rouge', 'no', "Réseau très tendu : des coupures sont possibles si la consommation ne baisse pas.")}
+def ecowatt(L):
+    ident, secret = os.environ.get('RTE_ID', '').strip(), os.environ.get('RTE_SECRET', '').strip()
+    if not ident or not secret: return  # clé RTE pas encore créée : la source est simplement absente
+    import base64
+    def fetch():
+        auth = base64.b64encode(f'{ident}:{secret}'.encode()).decode()
+        req = urllib.request.Request(RTE_TOKEN, data=b'', method='POST', headers={'Authorization': 'Basic ' + auth, 'User-Agent': UA,
+                                                                                    'Content-Type': 'application/x-www-form-urlencoded'})
+        with urllib.request.urlopen(req, timeout=60) as r: tok = json.loads(r.read(100_000))['access_token']
+        err = None
+        for v in ('v5', 'v4'):
+            try:
+                req = urllib.request.Request(RTE_ECOWATT.format(v=v), headers={'Authorization': 'Bearer ' + tok, 'User-Agent': UA})
+                with urllib.request.urlopen(req, timeout=60) as r: return json.loads(r.read(2_000_000)).get('signals') or []
+            except urllib.error.HTTPError as e: err = e
+        raise err
+    sig = cached('ecowatt.json', 1, fetch)  # RTE limite le nombre d'appels : une récolte par heure suffit
+    SRC = 'RTE, Écowatt'
+    jours = sorted(sig, key=lambda s: s.get('jour', ''))
+    if not jours: raise ValueError('Écowatt : aucun jour reçu')
+    j0 = jours[0]; dv = int(num(j0.get('dvalue')))
+    if dv not in ECOWATT: raise Incoherent(f'Écowatt : valeur {dv}')
+    nom, pol, sens = ECOWATT[dv]
+    heures = [int(num(h.get('pas'))) for h in (j0.get('values') or []) if int(num(h.get('hvalue'))) == 0]
+    plage = f" Électricité la plus décarbonée de {min(heures)}h à {max(heures) + 1}h." if heures else ''
+    suite = ', '.join(f"{ECOWATT.get(int(num(j.get('dvalue'))), ('?',))[0].lower()} le {dfr(j['jour'][:10])}" for j in jours[1:4] if j.get('jour'))
+    add('fr', 'ecowatt', 'France', nom, f"Signal Écowatt du jour. {sens}",
+        (plage.strip() + ' ' if plage else '') + (f"Ensuite : {suite}." if suite else ''), SRC, dfr(j0.get('jour', '')[:10]), th='energie', pol=pol)
+
 def main():
     L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
-    errors = []
+    errors, vides = [], []
     os.makedirs(CACHE, exist_ok=True)
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
-                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio):
+                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio,
+                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
         try:
             part(L)
+            if len(EV) == start and part is not ecowatt:  # aucune panne mais aucun fait : à surveiller
+                vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
         except Exception as e:
@@ -1776,13 +2046,13 @@ def main():
         # on ne remplace pas un bon fichier par un fichier appauvri
         print('Trop peu de signaux, data.json conservé :', dict(per), errors, file=sys.stderr)
         sys.exit(1)
-    out = {'errors': [e.split(':')[0] for e in errors], 'diag': errors, 'episodes': LISTE_EPS, 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'events': EV}
+    out = {'errors': [e.split(':')[0] for e in errors], 'diag': errors + [f'{v}: aucun fait produit' for v in vides], 'episodes': LISTE_EPS, 'generated': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'events': EV}
     tmp = os.path.join(SITE, 'data.json.tmp')
     json.dump(out, open(tmp, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
     os.replace(tmp, os.path.join(SITE, 'data.json'))
     publier_textes(out)
     publier_widget(out)
-    print('OK', dict(per), errors)
+    print('OK', dict(per), errors, 'vides :', vides)
 
 if __name__ == '__main__':
     main()
