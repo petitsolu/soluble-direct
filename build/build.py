@@ -2098,7 +2098,8 @@ def previsions(L):
     if vent:
         v = sum(p[0] for p in vent); t = vent[0][1]
         if not 0 <= v < 80000: raise Incoherent(f'prévision éolienne {v} MW')
-        add('fr', 'eolien', 'France', fr(v / 1000, 1) + ' GW', f"d'éolien attendus demain au plus fort, vers {hh(t)}.",
+        h_ = hh(t); h_ = 'minuit' if h_ in ('0h', '0h00') else h_
+        add('fr', 'eolien', 'France', fr(v / 1000, 1) + ' GW', f"d'éolien attendus demain au plus fort, vers {h_}.",
             f"Prévision de RTE pour le {jour_d}, éolien terrestre et en mer.", SRC, f"prévision pour le {jour_d}", th='energie', pol='go' if v >= 5000 else 'info')
 
 # ---------------------------------------------------------------- CLIMAT : vigilance météo du jour (Météo-France) — clé gratuite, facultative
