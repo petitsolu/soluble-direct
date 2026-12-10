@@ -54,7 +54,7 @@
     ['Egapro', "Index de l'égalité professionnelle (Egapro)", 'https://egapro.travail.gouv.fr/', 'données publiques'],
     ['Ember', 'Ember, données mensuelles sur l’électricité', 'https://ember-energy.org/data/monthly-electricity-data/', 'CC BY 4.0'],
     ['Météo-France', 'Météo-France, vigilance météorologique', 'https://vigilance.meteofrance.fr/', 'Licence Ouverte 2.0'],
-    ['Écowatt', 'RTE, Écowatt', 'https://www.monecowatt.fr/', 'API RTE, conditions du portail Data RTE']];
+    ['Écowatt', 'RTE, Écowatt', 'https://www.monecowatt.fr/', 'données publiques RTE, réutilisation libre avec mention de la source (CGU Data RTE, art. 9)']];
   const SCALES = ['fr', 'eu', 'mo', 'po'];
   const EP_OK = /^https:\/\/csoluble\.media\/[A-Za-z0-9\-._~\/%]*$/;
   const CANON = 'https://direct.csoluble.media/';
