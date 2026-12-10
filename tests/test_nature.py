@@ -56,13 +56,16 @@ class R(io.BytesIO):
     def __enter__(self): return self
     def __exit__(self, *a): pass
 def gfw_open(req, timeout=0):
-    assert req.get_header('X-api-key') == 'k'
+    assert req.get_header('X-api-key') == '12345678-aaaa-bbbb-cccc-123456789abc'
     sql = UP.parse_qs(UP.urlparse(req.full_url).query)['sql'][0]
     cur = f"'{today.year}-01-01'" in sql
     return R(json.dumps({'data': [{'iso': 'BRA', 'ha': 900000 if cur else 1200000}, {'iso': 'BOL', 'ha': 400000}, {'iso': 'COD', 'ha': 350000},
                                    {'iso': 'IDN', 'ha': 120000 if cur else 100000}]}).encode())
 B.urllib.request.urlopen = gfw_open
-os.environ['GFW_KEY'] = 'k'
+os.environ['GFW_KEY'] = 'Ta clé : 1234'
+try: run(B.deforestation); raise SystemExit('clé mal copiée non détectée')
+except ValueError as x: assert '1234' not in str(x) and '13 reçus' in str(x), x
+os.environ['GFW_KEY'] = ' 12345678-aaaa-bbbb-cccc-123456789abc\n'
 ev = run(B.deforestation)
 assert ev[0]['p'] == 'Monde (tropiques)' and ev[0]['b'] == '1,77 M ha' and 'Brésil, Bolivie, RD Congo' in ev[0]['c'], ev[0]
 assert {e['p'] for e in ev[1:]} == {'Brésil', 'Indonésie'} and all(e['x'] for e in ev[1:]), [(e['p'], e['b']) for e in ev]
