@@ -1857,7 +1857,7 @@ def air(L):
     tot = sum(qual.values())
     if tot < 1000: raise Incoherent(f'indice ATMO : {tot} communes lisibles')
     bon = qual[1] + qual[2]; bad = tot - bon
-    add('fr', 'air', 'France', fr(bon / tot * 100, 1) + ' %', f"des communes suivies ont un air bon ou moyen ce jour-là, selon l'indice ATMO.",
+    add('fr', 'air', 'France', fr(bon / tot * 100, 1) + ' %', f"des communes suivies ont un air bon ou moyen {'aujourd’hui' if jour_ == today else 'hier'}, selon l'indice ATMO.",
         f"{fr(tot)} communes, {len(sources)} observatoires régionaux. Dégradé ou pire : {fr(bad)} communes. Tous les observatoires ne publient pas chaque jour dans le flux national.",
         SRC, w, th='air', pol='info' if bad / tot < 0.05 else 'no')
     for d, lst in sorted(mauvais.items(), key=lambda kv: -len(kv[1]))[:6]:
@@ -1865,7 +1865,8 @@ def air(L):
         D = L['dep'][d]
         pire = collections.Counter(p for _, p in lst).most_common(1)[0][0]
         niv = ATMO_QUAL[max(q_ for q_, _ in lst)]
-        add('fr', 'air', D['n'], fr(len(lst)), f"communes du département avec un air dégradé ou pire ce jour-là (jusqu'à « {niv} »).",
+        quand = "aujourd'hui" if jour_ == today else 'hier'
+        add('fr', 'air', D['n'], fr(len(lst)), f"communes du département avec un air dégradé ou pire {quand}" + (f" (jusqu'à « {niv} »)." if niv != 'dégradé' else '.'),
             f"Polluant en cause le plus souvent : {ATMO_POLL[pire]}. Conseils du jour auprès de l'observatoire régional de la qualité de l'air.",
             SRC, w, D['xy'], th='air', pol='no')
 
@@ -2091,6 +2092,8 @@ def phrase(e, court=False):
     if t[:1].islower():
         liant = mot in PREP or not (e['b'].endswith(('%', '/100')) or e['b'][:1] in '+−-')
         s = f"{e['b']} {t}" if liant else f"{e['b']} : {t}"
+    elif e['b'] and e['b'] not in t and not e['b'][:1].isalpha():
+        s = f"{e['b']} : {t[0].lower() + t[1:] if t[1:2].islower() else t}"  # le chiffre ne doit jamais disparaître
     else:
         s = t
     s = s.replace('  ', ' ')
