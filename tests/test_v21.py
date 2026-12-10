@@ -103,7 +103,7 @@ def fake_open(req, timeout=60):
     if u == B.RTE_TOKEN: return R(b'{"access_token": "t"}')
     if 'ecowatt' in u: return R(json.dumps(eco).encode())
     if u.startswith(B.RTE_PREVI):
-        d1 = today + dt.timedelta(days=1)
+        d1 = today + dt.timedelta(days=1) if 'D-2' in u else today  # comme en vrai : la D-1 de demain n'est pas encore là
         pic = 9500 if 'SOLAR' in u else 4200
         return R(json.dumps({'forecasts': [{'type': 'D-1', 'values': [
             {'start_date': f'{d1}T{h:02d}:00:00+01:00', 'end_date': f'{d1}T{h:02d}:30:00+01:00', 'value': pic - abs(13 - h) * 700 if 'SOLAR' in u else pic}
