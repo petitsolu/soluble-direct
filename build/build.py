@@ -1801,7 +1801,7 @@ CRUE_NIV = {2: ('Jaune', "risque de crue ou de montée rapide des eaux, sans dom
             3: ('Orange', "risque de crue génératrice de débordements importants, avec des effets possibles sur les personnes et les biens."),
             4: ('Rouge', "risque de crue majeure : menace directe et généralisée pour la sécurité des personnes et des biens.")}
 def crues(L):
-    d = json.loads(get(VIGICRUES))
+    d = json.loads(get(VIGICRUES, timeout=120))
     feats = d.get('features') or []
     if len(feats) < 100: raise Incoherent(f'vigicrues : {len(feats)} tronçons seulement')
     quand = d.get('DtHrInfoVigiCru') or ''
@@ -2029,8 +2029,14 @@ def ecowatt(L):
     j0 = jours[0]; dv = int(num(j0.get('dvalue')))
     if dv not in ECOWATT: raise Incoherent(f'Écowatt : valeur {dv}')
     nom, pol, sens = ECOWATT[dv]
-    heures = [int(num(h.get('pas'))) for h in (j0.get('values') or []) if int(num(h.get('hvalue'))) == 0]
-    plage = f" Électricité la plus décarbonée de {min(heures)}h à {max(heures) + 1}h." if heures else ''
+    heures = sorted({int(num(h.get('pas'))) for h in (j0.get('values') or []) if int(num(h.get('hvalue'))) == 0})
+    plages = []
+    for hr in heures:  # heures consécutives regroupées : « de 11h à 16h et de 22h à 24h »
+        if plages and hr == plages[-1][1] + 1: plages[-1][1] = hr
+        else: plages.append([hr, hr])
+    if len(heures) >= 18: plage = " Électricité très peu carbonée presque toute la journée."
+    elif plages: plage = " Électricité la plus décarbonée " + ' et '.join(f"de {a}h à {b + 1}h" for a, b in plages[:3]) + '.'
+    else: plage = ''
     suite = ', '.join(f"{ECOWATT.get(int(num(j.get('dvalue'))), ('?',))[0].lower()} le {dfr(j['jour'][:10])}" for j in jours[1:4] if j.get('jour'))
     add('fr', 'ecowatt', 'France', nom, f"Signal Écowatt du jour. {sens}",
         (plage.strip() + ' ' if plage else '') + (f"Ensuite : {suite}." if suite else ''), SRC, dfr(j0.get('jour', '')[:10]), th='energie', pol=pol)
@@ -2046,19 +2052,27 @@ def previsions(L):
     off = now.strftime('%z'); off = off[:3] + ':' + off[3:]
     def fetch():
         tok = rte_jeton(ident, secret); out = {}
+        # la prévision « D-1 » de demain n'est publiée qu'en fin de journée : on prend la « D-2 » en attendant
         for prod in PREVI:
-            q = urllib.parse.urlencode({'production_type': prod, 'type': 'D-1',
-                                        'start_date': f"{now.date().isoformat()}T00:00:00{off}",
-                                        'end_date': f"{(now.date() + dt.timedelta(days=2)).isoformat()}T00:00:00{off}"})
-            req = urllib.request.Request(f'{RTE_PREVI}?{q}', headers={'Authorization': 'Bearer ' + tok, 'User-Agent': UA})
-            with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read(5_000_000))
-            vals = []
-            for f in d.get('forecasts') or []:
-                for v in f.get('values') or []:
-                    if v.get('start_date') and v.get('value') is not None: vals.append([v['start_date'], num(v['value'])])
-            out[prod] = vals
+            for typ in ('D-1', 'D-2'):
+                q = urllib.parse.urlencode({'production_type': prod, 'type': typ,
+                                            'start_date': f"{now.date().isoformat()}T00:00:00{off}",
+                                            'end_date': f"{(now.date() + dt.timedelta(days=2)).isoformat()}T00:00:00{off}"})
+                req = urllib.request.Request(f'{RTE_PREVI}?{q}', headers={'Authorization': 'Bearer ' + tok, 'User-Agent': UA})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r: d = json.loads(r.read(5_000_000))
+                except urllib.error.HTTPError as e:
+                    if e.code in (400, 404): continue  # type non disponible pour cette filière
+                    raise
+                vals = []
+                for f in d.get('forecasts') or []:
+                    for v in f.get('values') or []:
+                        if v.get('start_date') and v.get('value') is not None: vals.append([v['start_date'], num(v['value'])])
+                if any(to_paris(t).date() == demain for t, _ in vals):
+                    out[prod] = vals; break
+                out.setdefault(prod, vals)
         return out
-    c = cached('previsions-rte.json', 3, fetch)
+    c = cached('previsions-rte-v2.json', 3, fetch)
     SRC = 'RTE, prévisions de production (Generation Forecast)'
     def pic(prod):
         vs = [(v, t) for t, v in c.get(prod, []) if to_paris(t).date() == demain]
