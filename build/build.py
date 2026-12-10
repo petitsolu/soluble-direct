@@ -793,6 +793,44 @@ def climate_pulse(L):
         done += 1
     if not done: raise ConnectionError('Climate Pulse injoignable ou format inattendu')
 
+# ---------------------------------------------------------------- El Niño : surface du Pacifique équatorial, chaque jour (Copernicus C3S, Climate Pulse 2.0)
+NINO = 'https://sites.ecmwf.int/data/climatepulse/timeseries/csv/daily/timeseries_era5_sst_daily_nino34.csv'
+def el_nino(L):
+    SRC = 'Copernicus C3S / ECMWF, Climate Pulse (ERA5)'
+    def fetch():
+        rows = csv_rows(get(NINO, timeout=60).decode('utf-8', 'replace'))
+        head = [h.lower() for h in rows[0]]
+        need = ('date', 'anom_1991_2020', 'rnino_anom_1991_2020')
+        if not all(n in head for n in need): raise ValueError('colonnes inattendues : ' + ','.join(head)[:150])
+        i = [head.index(n) for n in need]
+        st = head.index('status') if 'status' in head else None
+        out = []
+        for r in rows[1:]:
+            try: out.append([r[i[0]][:10], float(r[i[1]]), float(r[i[2]]), r[st] if st is not None and st < len(r) else ''])
+            except (ValueError, IndexError): continue
+        return out
+    D = cached('el-nino-v1.json', 6, fetch)
+    if len(D) < 400: raise ValueError('série El Niño trop courte')
+    day, ano, rel, status = D[-1]
+    d = dt.date.fromisoformat(day)
+    sg = lambda v: ('+' if v >= 0 else '−') + fr(abs(v), 2) + ' °C'
+    def saison(date):  # un épisode à cheval sur deux années : « 1982-83 »
+        y = int(date[:4]); y0 = y if int(date[5:7]) >= 7 else y - 1
+        return f"{y0}-{str(y0 + 1)[2:]}"
+    top = max(D, key=lambda r: r[1])
+    anciens = [r for r in D if r[0] < (d - dt.timedelta(days=365)).isoformat()]  # hors épisode en cours
+    top_rel = max(anciens, key=lambda r: r[2])
+    if top[0] >= (d - dt.timedelta(days=14)).isoformat() and ano > 0:
+        tj = dt.date.fromisoformat(top[0])
+        ctx = f"Écart le plus fort depuis 1979 ({tj.day} {MOIS[tj.month-1]}). Corrigé du réchauffement des océans tropicaux, l'indice relatif ({sg(rel)}) " + \
+              (f"dépasse aussi l'épisode {saison(top_rel[0])} ({sg(top_rel[2])})." if rel > top_rel[2] else f"reste sous l'épisode {saison(top_rel[0])} ({sg(top_rel[2])}).")
+    else:
+        ctx = f"Indice relatif, corrigé du réchauffement des océans tropicaux : {sg(rel)}. Région Niño 3.4, au centre du Pacifique équatorial."
+    if 'PRELIM' in status.upper(): ctx = coupe(ctx, 170) + ' Donnée provisoire.'
+    add('mo', 'temperature', 'Pacifique équatorial (Niño 3.4)', sg(ano),
+        "d'écart à la normale 1991-2020 à la surface du Pacifique équatorial, le baromètre d'El Niño.",
+        ctx, SRC, f"{d.day} {MOIS[d.month-1]} {d.year}", th='climat', pol='info')
+
 # ---------------------------------------------------------------- Banquise arctique et antarctique, chaque jour (NSIDC pour la NOAA)
 NSIDC = 'https://noaadata.apps.nsidc.org/NOAA/G02135/{h}/daily/data/{H}_seaice_extent_daily_v4.0.csv'
 def banquise(L):
@@ -2434,7 +2472,7 @@ def main():
     L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
     errors, vides = [], []
     os.makedirs(CACHE, exist_ok=True)
-    for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, banquise, gistemp, feux,
+    for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, el_nino, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
                  bornes, voitures, ev_monde, elues, parlements, agriculture_bio,
                  covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo):
