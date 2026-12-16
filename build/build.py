@@ -2589,6 +2589,11 @@ def publier_jour(out):
             if isinstance(h0, dict): hist = {k: v for k, v in h0.items() if len(k) == 10 and isinstance(v, dict) and 'faits' in v}
         except Exception:
             pass
+    # correction des récaps passés : l'ancienne fiche fossile rapportait la production fossile à la consommation, sans heure
+    for info in hist.values():
+        for f in info.get('faits') or []:
+            if f.get('t') == "de l'électricité consommée en France vient encore du gaz, du fioul et du charbon.":
+                f['t'] = "de la consommation d'électricité en France équivalait, à l'heure du relevé, à la production des centrales au gaz, au fioul et au charbon."
     veille = [d for d in sorted(hist) if d < today.isoformat()]
     hier = {f.get('k') for f in hist[veille[-1]]['faits']} if veille else set()
     faits = choisir_jour(ev, today, hier)
