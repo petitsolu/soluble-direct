@@ -177,7 +177,7 @@ def france(L):
         r = max(rows, key=lambda r: num(r['tco_thermique']))
         if num(r['tco_thermique']) >= 12:
             add('fr', 'ecart', name, f"{fr(num(r['tco_thermique']))} %",
-                f"À {hh(r['date_heure'])}, les centrales fossiles couvraient cette part des besoins en électricité de la région.",
+                f"À {hh(r['date_heure'])}, les centrales fossiles de la région produisaient l'équivalent de cette part de ses besoins en électricité.",
                 "Surtout du gaz : la part du mix qui émet du CO₂.", SRC, f"{jour(r['date_heure'])}, {hh(r['date_heure'])}", xy, hl)
 
     nat = sorted([r for r in odre('eco2mix-national-tr', f'date_heure>="{since}"') if r.get('consommation')], key=lambda r: r['date_heure'])
@@ -195,10 +195,25 @@ def france(L):
         if num(N['ech_physiques']) < 0:
             add('fr', 'sobriete', 'France entière', f"{fr(-num(N['ech_physiques']))} MW",
                 "d'électricité exportés vers les pays voisins en ce moment.", "La France produit plus qu'elle ne consomme.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
-        fos = (num(N['gaz']) + num(N['fioul']) + num(N['charbon'])) / num(N['consommation']) * 100
+        # part fossile de la PRODUCTION (consommation − échanges) : quand la France exporte, rapporter au seul
+        # « consommé en France » gonflerait la part, une partie de cette électricité partant à l'étranger
+        prod = num(N['consommation']) - num(N['ech_physiques'])
+        fos = (num(N['gaz']) + num(N['fioul']) + num(N['charbon'])) / prod * 100
+        def an_passe():
+            y = dt.date.today().year - 1
+            q = urllib.parse.urlencode({'where': f'date_heure>="{y}-01-01" and date_heure<"{y + 1}-01-01" and consommation is not null',
+                                        'select': 'avg(gaz) as g, avg(fioul) as f, avg(charbon) as c, avg(consommation) as k, avg(ech_physiques) as e'})
+            r = (json.loads(get(ODRE + 'eco2mix-national-cons-def/records?' + q)).get('results') or [{}])[0]  # une seule ligne agrégée
+            pr = num(r.get('k')) - num(r.get('e'))
+            return {'annee': y, 'part': (num(r.get('g')) + num(r.get('f')) + num(r.get('c'))) / pr * 100, 'charbon': num(r.get('c')) / pr * 100}
+        try: A = cached('fossile-annee-v2.json', 24 * 30, an_passe)
+        except Exception: A = {}
+        repere = (f" Sur toute l'année {A['annee']} : {fr(A['part'], 1)} %, dont {fr(A['charbon'], 1)} % de charbon."
+                  if A.get('part') and 0 < A['part'] < 50 and A.get('charbon') is not None else '')
+        pc = lambda k: fr(num(N[k]) / prod * 100, 1)
         add('fr', 'ecart', 'France entière', f"{fr(fos)} %",
-            "de l'électricité consommée en France vient encore du gaz, du fioul et du charbon.",
-            f"Gaz {fr(num(N['gaz']))} MW, fioul {fr(num(N['fioul']))} MW, charbon {fr(num(N['charbon']))} MW.", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
+            f"de l'électricité produite en France à {hh(N['date_heure'])} venait du gaz, du fioul et du charbon.",
+            f"Gaz {fr(num(N['gaz']))} MW ({pc('gaz')} %), charbon {fr(num(N['charbon']))} MW ({pc('charbon')} %), fioul {fr(num(N['fioul']))} MW ({pc('fioul')} %).{repere}", SRC, f"{jour(N['date_heure'])}, {hh(N['date_heure'])}")
     enr = sorted(odre('part-enr-intensite-ges-conso-tr', f'date_heure_utc>="{since}"'), key=lambda r: r['date_heure_utc'])
     if enr:
         E = enr[-1]
