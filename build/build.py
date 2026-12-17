@@ -12,7 +12,7 @@ Sources :
   - Registre national des installations de production (ODRÉ, Licence Ouverte 2.0)
   - Our World in Data énergie (Ember) et CO2 (Global Carbon Project), CC BY 4.0
 """
-import csv, collections, datetime as dt, gzip, io, json, math, os, random, statistics, sys, urllib.parse, urllib.request, zipfile
+import csv, collections, datetime as dt, gzip, io, json, math, os, random, re, statistics, sys, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(HERE, '..', 'site')
@@ -2554,7 +2554,9 @@ JOUR_PAGE = """<!DOCTYPE html>
 <meta property="og:title" content="{titre}">
 <meta property="og:description" content="{desc}">
 <meta property="og:url" content="{canon}">
-<meta property="og:image" content="{url}og.png">
+<meta property="og:image" content="{ogimg}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta property="article:published_time" content="{gen}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="author" content="Simon Icard, Soluble(s)">
@@ -2573,6 +2575,56 @@ PLATEFORMES = [('Spotify', 'https://open.spotify.com/show/11CYdR9d0vEWmaD5DHZsaH
 MERCI = ("Merci d'avoir pris le temps de lire ce récap. Chaque soir, il rassemble des chiffres publics et sourcés "
          "pour voir ce qui avance et ce qui reste à faire. S'il vous a été utile, faites-le circuler : "
          "c'est la meilleure façon de soutenir un média indépendant.\n\nSimon Icard, Soluble(s)")
+
+IMG_FONTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts')
+def image_partage(e, surtitre, chemin):
+    """Image 1200×630 du chiffre du jour (cartes de lien X, Bluesky, Threads), à la charte. Sans Pillow : rien, et l'image fixe og.png reste."""
+    vend = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.vendor')  # Pillow installé là par le workflow (version figée par empreinte)
+    if os.path.isdir(vend) and vend not in sys.path: sys.path.append(vend)
+    try: from PIL import Image, ImageDraw, ImageFont
+    except ImportError: return False
+    W, H, M = 1200, 630, 64
+    VERT, ROUGE, BLANC, GRIS = (193, 255, 114), (237, 29, 80), (255, 255, 255), (150, 150, 150)
+    pol_c = VERT if e.get('pol') == 'go' else ROUGE if e.get('pol') == 'no' else BLANC
+    pol_t = {'go': 'ÇA AVANCE', 'no': 'RESTE À FAIRE'}.get(e.get('pol'), 'CONSTAT')
+    f = lambda n, t: ImageFont.truetype(os.path.join(IMG_FONTS, n + '.ttf'), t)
+    def propre(t, police=None):  # caractères absents des polices web (espaces fines, indices) : remplacés par des voisins lisibles
+        return (t or '').replace('\u202f', ' ').replace('\u00a0', ' ').replace('\u2082', '2').replace('\u2084', '4').replace('\u2019', "'")
+    img = Image.new('RGB', (W, H), (0, 0, 0)); d = ImageDraw.Draw(img)
+    d.line([(24, 24), (24, 120)], fill=BLANC, width=3); d.line([(24, 24), (150, 24)], fill=BLANC, width=3)  # filets de la charte
+    d.line([(W - 24, H - 24), (W - 24, H - 120)], fill=BLANC, width=3); d.line([(W - 24, H - 24), (W - 150, H - 24)], fill=BLANC, width=3)
+    try:
+        logo = Image.open(os.path.join(SITE, 'logo-solubles-hd.png')).convert('RGBA')
+        logo = logo.resize((int(logo.width * 40 / logo.height), 40)); img.paste(logo, (M, 52), logo)
+    except OSError:
+        d.text((M, 52), 'Soluble(s).', font=f('archivo-black', 36), fill=BLANC)
+    f1 = f('archivo-600', 24)
+    d.text((W - M, 64), propre(surtitre.upper(), f1), font=f1, fill=GRIS, anchor='ra')
+    f2 = f('archivo-black', 30)
+    d.text((M, 150), propre(f"{pol_t} · {e.get('p', '')}".upper(), f2), font=f2, fill=pol_c)
+    big = propre(e.get('b', ''), f('archivo-black', 10))
+    taille = 170
+    while taille > 70 and f('archivo-black', taille).getlength(big) > W - 2 * M: taille -= 6
+    d.text((M, 200), big, font=f('archivo-black', taille), fill=pol_c)
+    y = 200 + int(taille * 1.08)
+    f3 = f('archivo-600', 38); mots, lignes, cur = propre(e.get('t', ''), f3).split(), [], ''
+    for m in mots:
+        essai = (cur + ' ' + m).strip()
+        if f3.getlength(essai) <= W - 2 * M: cur = essai
+        else: lignes.append(cur); cur = m
+    if cur: lignes.append(cur)
+    place = max(1, (H - 80 - y) // 48)
+    if len(lignes) > place: lignes = lignes[:place]; lignes[-1] = lignes[-1].rstrip(' .,;:') + '…'
+    for l in lignes: d.text((M, y), l, font=f3, fill=BLANC); y += 48
+    f4 = f('archivo-600', 22)
+    dom = 'direct.csoluble.media'; place_src = W - 2 * M - f4.getlength(dom) - 30
+    src = propre(f"Source : {e.get('src', '')}")
+    while f4.getlength(src) > place_src and len(src) > 12: src = src[:-2].rstrip(' ,;·(') + '…'  # coupe nette avant le nom du site
+    d.text((M, H - 58), src, font=f4, fill=GRIS)
+    d.text((W - M, H - 58), dom, font=f4, fill=VERT, anchor='ra')
+    os.makedirs(os.path.dirname(chemin), exist_ok=True)
+    img.save(chemin + '.tmp.png', 'PNG'); os.replace(chemin + '.tmp.png', chemin)
+    return True
 
 def publier_jour(out):
     import html
@@ -2612,6 +2664,29 @@ def publier_jour(out):
     jours = sorted(hist, reverse=True)
     themes_ok = [tk for tk, _ in NOMS_THEMES if sum(e['th'] == tk and e['s'] != 'po' for e in ev) >= 2]  # mêmes pages thèmes que la carte
 
+    # image de partage du chiffre du jour (cartes de lien X, Bluesky, Threads) : les 14 derniers récaps, sinon l'image fixe
+    img_ok = {}
+    for d in jours[:14]:
+        info = hist[d]
+        if not info.get('faits'): continue
+        y_, m_, j_ = map(int, d.split('-'))
+        try:
+            img_ok[d] = image_partage(info['faits'][0], f"Le récap du soir · {'1er' if j_ == 1 else j_} {MOIS_LONG[m_ - 1]} {y_}",
+                                      os.path.join(SITE, 'jour', d, 'og.png'))
+        except Exception as x:
+            print('image de partage non faite :', type(x).__name__, str(x)[:120], file=sys.stderr)
+    # le paramètre ?v= change quand le récap change : les réseaux rechargent alors l'image au lieu de garder l'ancienne
+    ogimg = lambda d: (f"{SITE_URL}jour/{d}/og.png?v={re.sub(r'[^0-9]', '', hist[d]['gen'])[:12]}" if img_ok.get(d) else SITE_URL + 'og.png')
+    if jours and img_ok.get(jours[0]):  # la carte elle-même partage aussi le chiffre du jour
+        try:
+            idx = os.path.join(SITE, 'index.html'); s_ = open(idx, encoding='utf-8').read()
+            s2 = re.sub(r'<meta property="og:image" content="[^"]*">', f'<meta property="og:image" content="{h(ogimg(jours[0]))}">', s_, count=1)
+            s2 = re.sub(r'<meta property="og:image:alt" content="[^"]*">',
+                        '<meta property="og:image:alt" content="Le chiffre du jour de la carte En direct de la transition, de Soluble(s).">', s2, count=1)
+            if s2 != s_: open(idx + '.tmp', 'w', encoding='utf-8').write(s2); os.replace(idx + '.tmp', idx)
+        except OSError:
+            pass
+
     def page(d, b):
         info = hist[d]; fs = info['faits']
         y, m, j = map(int, d.split('-'))
@@ -2621,12 +2696,12 @@ def publier_jour(out):
         desc = ' '.join(phrase(e) for e in fs[:3])[:300]
         ld = {'@context': 'https://schema.org', '@type': 'NewsArticle', 'headline': f"La transition, le {dl}", 'description': desc,
               'datePublished': info['gen'], 'dateModified': info['gen'], 'inLanguage': 'fr-FR', 'url': canon, 'mainEntityOfPage': canon,
-              'image': SITE_URL + 'og.png', 'isAccessibleForFree': True,
+              'image': ogimg(d), 'isAccessibleForFree': True,
               'author': {'@type': 'Person', '@id': 'https://csoluble.media/simon-icard/#person', 'name': 'Simon Icard'},
               'publisher': {'@type': 'Organization', '@id': 'https://csoluble.media/#org', 'name': 'Soluble(s)', 'url': 'https://csoluble.media/'},
               'isBasedOn': sorted({e['src'] for e in fs}), 'isPartOf': {'@id': SITE_URL + '#site'}}
         ldt = json.dumps(ld, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e')
-        H = [JOUR_PAGE.format(titre=h(titre), desc=h(desc), canon=canon, url=SITE_URL, gen=info['gen'], ld=ldt, b=b),
+        H = [JOUR_PAGE.format(titre=h(titre), desc=h(desc), canon=canon, url=SITE_URL, gen=info['gen'], ld=ldt, b=b, ogimg=h(ogimg(d))),
              f'<p class="kick">Le récap du soir · {h(dl)}</p>',
              '<h1>Ce qui avance, <br><em>ce qui reste</em> à faire</h1>',
              '<p class="lead">Chaque soir, quelques chiffres publics tirés de la carte en direct de la transition. '
