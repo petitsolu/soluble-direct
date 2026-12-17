@@ -37,6 +37,13 @@ jobs:
           key: donnees-${{ github.run_id }}
           restore-keys: donnees-
 
+      # Facultatif : Pillow, pour dessiner l'image de partage du chiffre du jour. Version figée, vérifiée par empreinte,
+      # installée dans build/.vendor. Si ça échoue, la carte se publie quand même avec l'image fixe.
+      - name: Outil d'images
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes --break-system-packages --target build/.vendor -r build/requirements-images.txt
+
       - name: Fabriquer data.json
         run: python3 -I build/build.py
         env:
