@@ -12,7 +12,7 @@ Sources :
   - Registre national des installations de production (ODRÉ, Licence Ouverte 2.0)
   - Our World in Data énergie (Ember) et CO2 (Global Carbon Project), CC BY 4.0
 """
-import csv, collections, datetime as dt, gzip, io, json, math, os, random, re, statistics, sys, urllib.parse, urllib.request, zipfile
+import csv, collections, datetime as dt, gzip, io, json, math, os, random, re, signal, statistics, sys, urllib.parse, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(HERE, '..', 'site')
@@ -22,7 +22,7 @@ OWID_E = 'https://raw.githubusercontent.com/owid/energy-data/master/owid-energy-
 OWID_C = 'https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv'
 MAX_BYTES = 40_000_000          # garde-fou : on refuse une réponse anormalement grosse
 UA = 'csoluble-direct/1.0 (+https://csoluble.media)'
-KINDS = {'vigilance', 'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ', 'pesticide', 'pollen'}
+KINDS = {'vigilance', 'covoit', 'crue', 'air', 'cantine', 'salaire', 'ecowatt', 'solaire', 'eolien', 'eau', 'bio', 'stockage', 'sobriete', 'ecart', 'riviere', 'logement', 'espece', 'train', 'nappe', 'reemploi', 'enr', 'co2', 'secheresse', 'temperature', 'banquise', 'feu', 'sol', 'catnat', 'plan', 'foret', 'velo', 'atlas', 'ecoute', 'lecture', 'borne', 'voiture', 'micro', 'parite', 'champ', 'pesticide', 'pollen', 'avalanche'}
 THEMES = {'air', 'energie', 'eau', 'vivant', 'logement', 'mobilite', 'reemploi', 'climat', 'territoires', 'violences', 'egalite', 'alimentation', 'societe'}
 POLS = {'go', 'no', 'info'}
 
@@ -1637,6 +1637,67 @@ def deforestation(L):
             SRC, f"jusqu'au {dfr(fin.isoformat())}", P['mo'], P.get('mo_id'), th='vivant', pol='no' if not pv or v >= pv or not 1 / 3 < v / pv < 3 else 'go')
 
 # ---------------------------------------------------------------- EAU : petits cours d'eau à sec (Observatoire national des étiages, OFB, via Hub'Eau)
+# ---------------------------------------------------------------- EAU : qualité de l'eau du robinet (contrôle sanitaire des ARS, Hub'Eau)
+# Les résultats arrivent avec 4 à 6 semaines de retard : on fait le bilan du mois M-2 (en décembre : octobre).
+QEP = 'https://hubeau.eaufrance.fr/api/v1/qualite_eau_potable/resultats_dis?'
+PAS_PESTICIDE = ('perfluoro', 'pfas', 'acrylamide', 'benzo', 'hap', 'hydrocarbure', 'vinyl', 'épichlor', 'epichlor', 'microcystine', 'bromate')
+def limite(txt):
+    m = re.match(r'\s*<=?\s*([\d.,]+)\s*(\S+)', txt or '')
+    return (float(m.group(1).replace(',', '.')), m.group(2)) if m else (None, None)
+def eau_robinet(L):
+    today = dt.date.today()
+    y, m = (today.year, today.month - 2) if today.month > 2 else (today.year - 1, today.month + 10)
+    d0 = dt.date(y, m, 1); d1 = (d0 + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    base = {'date_min_prelevement': str(d0), 'date_max_prelevement': str(d1)}
+    def compte(**q):
+        return json.loads(get(QEP + urllib.parse.urlencode({**base, **q, 'size': 1, 'fields': 'code_parametre'})))['count']
+    def fetch():
+        tot = {'pest': compte(code_parametre='6276'), 'no3': compte(code_parametre='1340'), 'pfas': compte(code_parametre='8847')}
+        if tot['no3'] < 1000: raise Incoherent(f"eau du robinet : {tot['no3']} analyses de nitrates seulement en {d0:%Y-%m}")
+        champs = 'code_prelevement,code_parametre,libelle_parametre,resultat_numerique,limite_qualite_parametre,code_commune,code_departement'
+        q = {**base, 'conformite_limites_pc_prelevement': 'N', 'fields': champs, 'size': 20000}
+        lignes, page = [], 1
+        while True:
+            r = json.loads(get(QEP + urllib.parse.urlencode({**q, 'page': page}), timeout=180))
+            lignes += r.get('data') or []
+            if r['count'] > 150_000: raise Incoherent(f"eau du robinet : {r['count']} lignes non conformes, anormal")
+            if not r.get('next') or page >= 8: break
+            page += 1
+        dep = {}
+        for x in lignes:
+            v, unite = limite(x.get('limite_qualite_parametre'))
+            val, lib = x.get('resultat_numerique'), (x.get('libelle_parametre') or '')
+            if v is None or not isinstance(val, (int, float)) or val <= v: continue
+            if x.get('code_parametre') == '1340': cat = 'no3'
+            elif x.get('code_parametre') in ('8847', '9268'): cat = 'pfas'
+            elif unite == 'µg/L' and v in (0.1, 0.5) and not any(k in lib.lower() for k in PAS_PESTICIDE): cat = 'pest'
+            else: continue
+            dep.setdefault(cat, []).append([x.get('code_prelevement'), x.get('code_commune'), x.get('code_departement'), lib])
+        return {'tot': tot, 'dep': dep, 'mois': f'{d0:%Y-%m}'}
+    c = cached(f'eau-robinet-{d0:%Y-%m}.json', 24 * 7, fetch)
+    mois = f"{MOIS_LONG[d0.month - 1]} {d0.year}"
+    SRC = "Ministère de la Santé (ARS), contrôle sanitaire de l'eau potable, via Hub'Eau"
+    w = f'{MOIS[d0.month-1]} {d0.year}'
+    NOTE = "Un dépassement n'impose pas toujours de restriction : l'ARS décide au cas par cas."
+    QUOI = {'pest': ('pesticides', 'pest', "la limite de qualité pour les pesticides (0,1 µg/L par substance)"),
+            'no3': ('nitrates', 'no3', "la limite de 50 mg/L de nitrates"),
+            'pfas': ('PFAS', 'pfas', "la limite pour la somme de 20 PFAS (0,1 µg/L)")}
+    for cat, (nom, k, lim) in QUOI.items():
+        rows = c['dep'].get(cat) or []
+        prel = {r[0] for r in rows}; communes = {r[1] for r in rows if r[1]}
+        if not prel: continue
+        top = collections.Counter(r[3] for r in rows).most_common(1)[0][0] if cat == 'pest' else None
+        add('fr', 'eau', 'France', fr(len(prel)), f"prélèvement{'s' if len(prel) > 1 else ''} d'eau du robinet au-dessus de {lim} en {mois}.",
+            f"{fr(len(communes))} commune{'s' if len(communes) > 1 else ''} concernée{'s' if len(communes) > 1 else ''}, sur {fr(c['tot'][k])} prélèvements analysés."
+            + (f" Surtout : {top[0].lower() + top[1:]}." if top else '') + ' ' + NOTE, SRC, w, th='eau', pol='no')
+        par_dep = collections.Counter()
+        for p_, com, dp, _ in {(r[0], r[1], r[2], '') for r in rows}: par_dep[dp] += 1
+        for dp, n in par_dep.most_common(3 if cat == 'pest' else 2):
+            if dp not in L['dep'] or n < 5: continue
+            D = L['dep'][dp]
+            add('fr', 'eau', D['n'], fr(n), f"prélèvement{'s' if n > 1 else ''} d'eau du robinet au-dessus de la limite pour les {nom} en {mois}.",
+                f"Contrôle sanitaire de l'ARS. {NOTE}", SRC, w, D['xy'], th='eau', pol='no')
+
 ONDE = 'https://hubeau.eaufrance.fr/api/v1/ecoulement/observations.csv'
 def etiages(L):
     def fetch():
@@ -2435,6 +2496,166 @@ def vigilance_meteo(L):
             "Orange : phénomène dangereux attendu, suivez les consignes des autorités. Rouge : phénomène exceptionnel, vigilance absolue.",
             SRC, w, D['xy'], th='climat', pol='no')
 
+# ---------------------------------------------------------------- MÉTÉO-FRANCE : températures des grandes villes et risque d'avalanche
+MF_API = 'https://public-api.meteofrance.fr/public/'
+def mf_get(api, chemins, cap=8_000_000):
+    """Appel authentifié (clé dans l'en-tête apikey). On essaie la version explicite puis le chemin sans version."""
+    cle = os.environ.get('METEOFRANCE_KEY', '').strip()
+    err = None
+    for c in chemins:
+        req = urllib.request.Request(MF_API + api + c, headers={'apikey': cle, 'User-Agent': UA, 'Accept': '*/*'})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read(cap + 1)
+                if len(data) > cap: raise ValueError('réponse Météo-France trop volumineuse')
+                return data
+        except urllib.error.HTTPError as e:
+            err = ValueError(f"Météo-France {api}{c.split('?')[0]} : HTTP {e.code}")
+            if e.code in (401, 403): break  # clé refusée : inutile d'essayer un autre chemin
+    raise err
+
+# Stations de référence (fiches climatologiques 1991-2020 publiées par Météo-France, Licence Ouverte 2.0)
+MF_VILLES = {'75114001': 'Paris (Montsouris)', '13054001': 'Marseille (Marignane)', '69029001': 'Lyon (Bron)', '31069001': 'Toulouse (Blagnac)',
+             '06088001': 'Nice', '44020001': 'Nantes (Bouguenais)', '34154001': 'Montpellier', '67124001': 'Strasbourg (Entzheim)',
+             '33281001': 'Bordeaux (Mérignac)', '59343001': 'Lille (Lesquin)', '35281001': 'Rennes', '29075001': 'Brest (Guipavas)',
+             '63113001': 'Clermont-Ferrand', '21473001': 'Dijon', '38384001': 'Grenoble (Saint-Geoirs)', '66136001': 'Perpignan'}
+FICHE = 'https://meteofrance.s3.sbg.io.cloud.ovh.net/data/synchro_ftp/REF_STATION/FICHECLIM_{}.data'
+def fiche_clim(txt):
+    """Normales mensuelles de Tx, Tn et records mensuels de Tx, Tn d'une fiche climatologique (.data)."""
+    lignes = txt.splitlines(); out = {}
+    def valeurs(i):
+        for l in lignes[i + 1:i + 4]:
+            cel = [c.strip() for c in l.split(';')]
+            if len(cel) >= 13 and cel[0] in ('', 'Date'):
+                if cel[0] == 'Date': return None
+                try: return [float(c) for c in cel[1:13]]
+                except ValueError: return None
+        return None
+    for i, l in enumerate(lignes):
+        t = l.strip().lower()
+        if t.startswith('température maximale (moyenne'): out['tx'] = valeurs(i)
+        elif t.startswith('température minimale (moyenne'): out['tn'] = valeurs(i)
+        elif t.startswith('la température la plus élevée'): out['rx'] = valeurs(i + 1)
+        elif t.startswith('la température la plus basse'): out['rn'] = valeurs(i + 1)
+    if not out.get('tx') or not out.get('tn'): raise Incoherent('fiche climatologique sans normales de température')
+    return out
+def normale_du_jour(mens, d):
+    """Interpolation linéaire entre les milieux de mois (une normale de mois s'applique au 15)."""
+    m = d.month - 1
+    if d.day >= 15: a, b, k = m, (m + 1) % 12, (d.day - 15) / 30
+    else: a, b, k = (m - 1) % 12, m, (d.day + 15) / 30
+    return mens[a] + (mens[b] - mens[a]) * k
+def deg(v):
+    return ('−' if v < 0 else '') + fr(abs(v), 1) + ' °C'
+def temperatures_villes(L):
+    if not os.environ.get('METEOFRANCE_KEY', '').strip(): return
+    def lire_fiches():
+        out = {}
+        for st in MF_VILLES:
+            try:
+                b = get(FICHE.format(st))
+                try: txt = b.decode('utf-8')
+                except UnicodeDecodeError: txt = b.decode('latin-1')
+                out[st] = fiche_clim(txt)
+            except Exception as e:
+                print('fiche climatologique illisible :', st, e, file=sys.stderr)
+        if len(out) < len(MF_VILLES) // 2: raise Incoherent(f'fiches climatologiques : {len(out)} lues sur {len(MF_VILLES)}')
+        return out
+    fiches = cached('fiches-clim.json', 24 * 30, lire_fiches)
+    def fetch():
+        out, pannes = {}, []
+        for st in MF_VILLES:
+            dep = st[:2] if not st.startswith('97') else st[:3]
+            try:
+                rows = json.loads(mf_get('DPPaquetObs', [f'/v2/paquet/horaire?id-departement={int(dep)}&format=json',
+                                                         f'/paquet/horaire?id-departement={int(dep)}&format=json']))
+            except Exception as e:
+                pannes.append(str(e)); continue
+            if isinstance(rows, dict): rows = rows.get('features') or rows.get('data') or []
+            mes = []
+            for r in rows:
+                r = r.get('properties', r) if isinstance(r, dict) else {}
+                if str(r.get('geo_id_insee')) != st: continue
+                vals = [r.get(k) for k in ('t', 'tx', 'tn')]
+                if all(isinstance(v, (int, float)) for v in vals[:1]):
+                    mes.append((r.get('validity_time', ''), *[v - 273.15 if isinstance(v, (int, float)) else None for v in vals]))
+            if len(mes) >= 18: out[st] = mes
+        if not out: raise ValueError('observations Météo-France : aucune station lue' + (f' ({pannes[0]})' if pannes else ''))
+        return out
+    obs = cached('obs-villes.json', 1, fetch)
+    SRC = 'Météo-France, observations et fiches climatologiques'
+    cards = []
+    for st, mes in obs.items():
+        f = fiches.get(st)
+        if not f: continue
+        mes.sort(); fin = mes[-1][0]
+        d = to_paris(fin).date() if fin else dt.date.today()
+        tmax = max(max(t, tx if tx is not None else t) for _, t, tx, tn in mes)
+        tmin = min(min(t, tn if tn is not None else t) for _, t, tx, tn in mes)
+        nx, nn = normale_du_jour(f['tx'], d), normale_du_jour(f['tn'], d)
+        if not (-40 < tmin <= tmax < 50): continue  # capteur en panne
+        ex, en = tmax - nx, tmin - nn
+        rx, rn = (f.get('rx') or [None] * 12)[d.month - 1], (f.get('rn') or [None] * 12)[d.month - 1]
+        haut = rx is not None and tmax > rx
+        quoi, ecart, val, norm, rec = (('maximale', ex, tmax, nx, rx) if haut or abs(ex) >= abs(en) else ('minimale', en, tmin, nn, rn))
+        cards.append((abs(ecart), st, quoi, ecart, val, norm, rec, fin))
+    for _, st, quoi, ecart, val, norm, rec, fin in sorted(cards, reverse=True)[:6]:
+        if abs(ecart) < 3: break  # écart ordinaire : pas de fiche
+        mois = MOIS_LONG[to_paris(fin).month - 1]
+        record = ''
+        if rec is not None and ((quoi == 'maximale' and val > rec) or (quoi == 'minimale' and val < rec)):
+            record = f" Au-delà du record de {mois} de la station ({deg(rec)}), selon ces mesures brutes."
+        t = to_paris(fin)
+        add('fr', 'temperature', MF_VILLES[st], ('+' if ecart > 0 else '−') + fr(abs(ecart), 1) + ' °C',
+            f"{'au-dessus' if ecart > 0 else 'en dessous'} de la normale pour la température {quoi} des dernières 24 heures.",
+            f"{quoi.capitalize()} relevée : {deg(val)} ; normale de saison (1991-2020) : {deg(norm)}. Mesure brute, pas encore validée.{record}",
+            SRC, f"{t.day} {MOIS[t.month-1]}, {t.hour}h", L['com'].get(st[:5]), th='climat', pol='no' if ecart > 0 else 'info')
+
+MF_RISQUE = {1: 'faible', 2: 'limité', 3: 'marqué', 4: 'fort', 5: 'très fort'}
+def avalanches(L):
+    if not os.environ.get('METEOFRANCE_KEY', '').strip(): return
+    def fetch():
+        g = json.loads(mf_get('DPBRA', ['/v1/liste-massifs', '/liste-massifs']))
+        massifs = {}
+        for f in g.get('features') or []:
+            p = f.get('properties') or {}
+            if isinstance(p.get('code'), int): massifs[p['code']] = [p.get('title') or '', p.get('mountain') or '', p.get('lon_center'), p.get('lat_center')]
+        if len(massifs) < 20: raise Incoherent(f'avalanches : {len(massifs)} massifs seulement')
+        out, pannes = {}, 0
+        for code in massifs:
+            try:
+                x = mf_get('DPBRA', [f'/v1/massif/BRA?id-massif={code}&format=xml', f'/massif/BRA?id-massif={code}&format=xml'], cap=2_000_000)
+            except Exception:
+                pannes += 1; continue
+            m = re.search(rb'<RISQUE [^>]*RISQUEMAXI="(\d)"', x)
+            v = re.search(rb'DATEVALIDITE="([0-9T:-]{19})"', x)
+            if m and v: out[code] = [int(m.group(1)), v.group(1).decode()]
+        return {'massifs': massifs, 'bra': out, 'pannes': pannes}
+    c = cached('avalanches.json', 2, fetch)
+    massifs, bra = c['massifs'], c['bra']
+    if not bra: return  # hors saison (bulletins de début novembre à début juin) : rien à dire
+    today = dt.date.today()
+    frais = {k: v for k, v in bra.items() if dt.date.fromisoformat(v[1][:10]) >= today}
+    if len(frais) < 10: return  # bulletins périmés : intersaison
+    SRC = "Météo-France, bulletins d'estimation du risque d'avalanche"
+    eleves = {k: v for k, v in frais.items() if v[0] >= 3}
+    jour = dt.date.fromisoformat(max(v[1] for v in frais.values())[:10])
+    w = f"pour le {jour.day} {MOIS[jour.month-1]}"
+    if eleves:
+        forts = sum(1 for v in eleves.values() if v[0] >= 4)
+        add('fr', 'avalanche', 'Alpes, Pyrénées, Corse', fr(len(eleves)), f"massifs sur {len(frais)} en risque d'avalanche marqué ou plus (3 sur 5 ou plus).",
+            (f"Dont {forts} en risque fort ou très fort. " if forts else '') + "Dès 3 sur 5, « marqué », un seul skieur peut déclencher une avalanche sur de nombreuses pentes.",
+            SRC, w, th='climat', pol='no')
+    else:
+        add('fr', 'avalanche', 'Alpes, Pyrénées, Corse', fr(len(frais)), "massifs suivis : aucun en risque d'avalanche marqué ou plus.",
+            "Le risque reste faible à limité. Il se lit massif par massif sur meteofrance.com/meteo-montagne.", SRC, w, th='climat', pol='info')
+    for code, (r, _) in sorted(eleves.items(), key=lambda kv: -kv[1][0])[:8]:
+        if r < 4: break
+        nom, mont, lon, lat = massifs.get(code) or massifs.get(str(code)) or ['', '', None, None]
+        xy = proj_fr(L, lon, lat) if isinstance(lon, (int, float)) and isinstance(lat, (int, float)) else None
+        add('fr', 'avalanche', f"{nom} ({mont})" if mont else nom, f"{r}/5", f"de risque d'avalanche, niveau « {MF_RISQUE[r]} ».",
+            "Échelle européenne de 1 à 5. Avant toute sortie hors-piste, lire le bulletin complet du massif.", SRC, w, xy, th='climat', pol='no')
+
 # ================================================================ v22 (10 déc. 2026) : le récap du soir
 # Chaque passage met à jour /jour/ (récap du jour), /jour/AAAA-MM-JJ/ (archives), /jour/rss.xml et /jour/recap.json.
 # recap.json porte les posts prêts à coller (X, Bluesky, Threads) : un script Google les envoie par mail à 17h50.
@@ -2841,18 +3062,27 @@ def publier_jour(out):
     except OSError:
         pass
 
+PART_MAX_S = 240
+class TropLong(Exception): pass
+def _trop_long(sig, frame): raise TropLong(f'source trop lente (plus de {PART_MAX_S} s), abandonnée pour ce passage')
 def main():
+    if hasattr(signal, 'SIGALRM'): signal.signal(signal.SIGALRM, _trop_long)
     L = json.load(open(os.path.join(HERE, 'lookup.json'), encoding='utf-8'))
     errors, vides = [], []
     os.makedirs(CACHE, exist_ok=True)
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, el_nino, banquise, gistemp, feux,
                  artificialisation, catnat, plans_climat, cyclable, compteurs_velo, atlas_biodiversite, violences, wikipedia, faits_annuels,
-                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio, pesticides, etiages, pollen, deforestation,
-                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo):
+                 bornes, voitures, ev_monde, elues, parlements, agriculture_bio, pesticides, eau_robinet, etiages, pollen, deforestation,
+                 covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo, temperatures_villes, avalanches):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
+        t0 = dt.datetime.now().timestamp()
         try:
-            part(L)
-            if len(EV) == start and part not in (ecowatt, previsions, vigilance_meteo, pollen, deforestation):  # aucune panne mais aucun fait : à surveiller
+            if hasattr(signal, 'SIGALRM'): signal.alarm(PART_MAX_S)  # garde-fou : une source qui ne répond plus ne bloque pas tout le passage
+            try: part(L)
+            finally:
+                if hasattr(signal, 'SIGALRM'): signal.alarm(0)
+                print(f'{part.__name__} : {dt.datetime.now().timestamp() - t0:.0f} s', file=sys.stderr)
+            if len(EV) == start and part not in (ecowatt, previsions, vigilance_meteo, pollen, deforestation, temperatures_villes, avalanches):  # aucune panne mais aucun fait : à surveiller
                 vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
