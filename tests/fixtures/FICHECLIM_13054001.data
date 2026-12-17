@@ -1,0 +1,107 @@
+FICHE CLIMATOLOGIQUE;
+;
+Statistiques  1991-2020  et  records;
+MARIGNANE (13)      Indicatif : 13054001, alt : 6m, lat : 43°26'13"N, lon : 5°12'41"E;
+Edité le : 06/12/2026 dans l'état de la base;
+
+
+            ;     Janv.;     Févr.;      Mars;     Avril;       Mai;      Juin;     Juil.;      Août;     Sept.;      Oct.;      Nov.;      Déc.;     Année;
+
+
+La température la plus élevée (°C);
+(Records établis sur la période du 01-01-1921 au 02-12-2026);
+            ;      19.9;      22.5;      25.4;      29.6;      34.9;      39.6;      40.5;      39.2;      36.8;      30.4;      25.2;      20.7;      40.5;
+Date        ;   24-2024;   17-2022;   28-1989;   24-1947;   24-2009;   28-2019;   08-2026;   13-1922;   05-2026;   02-1997;   05-1924;   30-2021;      2026;
+
+
+Température maximale (Moyenne en °C);
+            ;      11.8;      12.8;      16.4;      19.3;      23.5;      27.9;      30.7;      30.5;      25.9;      21.3;      15.7;      12.4;      20.7;
+
+
+Température moyenne (Moyenne en °C);
+            ;       7.7;       8.3;      11.4;      14.3;      18.4;      22.5;      25.2;      24.9;      20.9;        17;      11.7;       8.4;      15.9;
+
+
+Température minimale (Moyenne en °C);
+            ;       3.6;       3.7;       6.5;       9.4;      13.3;      17.2;      19.7;      19.4;      15.9;      12.6;       7.7;       4.4;      11.1;
+
+
+La température la plus basse (°C);
+(Records établis sur la période du 01-01-1921 au 02-12-2026);
+            ;     -12.4;     -16.8;       -10;      -2.4;         0;       5.4;       7.8;       8.1;         1;      -2.2;      -5.8;     -12.8;     -16.8;
+Date        ;   07-1985;   12-1956;   07-1949;   05-1935;   01-1960;   09-1932;   04-1948;   29-1924;   25-1931;   31-1941;   11-1921;   26-1940;      1956;
+
+
+Nombre moyen de jours avec;
+Tx >=  30°C ;         .;         .;         .;         .;       0.8;       8.6;      20.1;      18.1;       2.9;       0.1;         .;         .;      50.6;
+Tx >=  25°C ;         .;         .;       0.0;       1.1;      10.0;      23.7;      30.0;      30.1;      19.4;       4.4;         .;         .;     118.8;
+Tx <=   0°C ;       0.1;       0.0;         .;         .;         .;         .;         .;         .;         .;         .;         .;         .;       0.1;
+Tn <=   0°C ;       7.2;       5.1;       1.2;         .;         .;         .;         .;         .;         .;         .;       1.2;       5.6;      20.3;
+Tn <=  -5°C ;       0.3;       0.3;       0.0;         .;         .;         .;         .;         .;         .;         .;         .;       0.2;       0.9;
+Tn <= -10°C ;         .;         .;         .;         .;         .;         .;         .;         .;         .;         .;         .;         .;         .;
+(Tn=Température minimale. Tx=Température maximale);
+
+
+Précipitations : Hauteur quotidienne maximale (mm);
+(Records établis sur la période du 01-01-1921 au 02-12-2026);
+            ;      66.6;      80.6;      79.5;      65.7;      63.3;      54.7;      51.6;      85.6;     212.3;     161.3;      95.1;      68.2;     212.3;
+Date        ;   26-2018;   11-1960;   30-1948;   27-1974;   20-2012;   08-1953;   15-1987;   23-1984;   18-1932;   02-1973;   10-1923;   01-2003;      1932;
+
+
+Précipitations : Hauteur moyenne mensuelle (mm);
+            ;      47.1;      29.8;      29.5;      51.6;      37.7;      27.9;      10.8;      25.8;        82;      73.3;      75.9;      40.9;     532.3;
+
+
+Nombre moyen de jours avec;
+Rr >=  1 mm ;       5.1;       4.6;       4.2;       5.8;       4.4;       2.8;       1.4;       2.7;       4.8;       5.9;       7.0;       4.7;      53.5;
+Rr >=  5 mm ;       2.6;       2.0;       1.9;       2.9;       2.0;       1.5;       0.6;       1.2;       3.2;       3.6;       4.2;       2.2;      28.0;
+Rr >= 10 mm ;       1.3;       0.9;       0.8;       1.7;       1.3;       0.9;       0.3;       0.7;       2.3;       2.3;       2.2;       1.0;      15.8;
+Rr : Hauteur quotidienne de précipitations;
+
+
+Degrés Jours Unifiés (Moyenne en °C);
+            ;     319.7;     275.5;     203.7;     112.3;      26.9;       1.5;         0;         0;       6.3;      57.9;     189.2;     297.7;    1490.7;
+
+
+Rayonnement global (Moyenne en J/cm²);
+            ;     19493;     27988;     46234;     57303;     72219;     78713;     81651;     70219;     51354;     34078;     21259;     16925;  577436.0;
+
+
+Durée d'insolation (Moyenne en heures);
+            ;     147.9;     173.1;     234.7;     250.8;     298.6;     337.8;     372.2;     333.8;     263.7;     196.1;     150.8;     138.1;    2897.6;
+
+
+Evapotranspiration Potentielle (ETP Penman moyenne en mm);
+            ;      41.9;      53.7;      90.2;     122.4;     164.0;     201.3;     229.1;     198.4;     134.0;      86.0;      50.7;      37.0;    1408.7;
+
+
+Rafale maximale de vent (m/s);
+(Records établis sur la période du 01-01-1981 au 02-12-2026);
+            ;        33;      34.3;      33.6;      30.8;      32.6;      29.5;      28.6;      40.8;      34.8;      32.1;      34.5;      30.8;      40.8;
+Date        ;   11-1987;   21-2002;   14-2013;   09-2005;   05-2019;   09-1994;   19-1981;   31-1994;   22-1993;   28-2012;   13-2017;   17-2005;      1994;
+
+
+Vitesse du vent moyenné sur 10 mn (Moyenne en m/s);
+            ;       4.3;       4.8;         5;       5.1;       4.9;       4.9;       5.1;       4.6;       4.6;       4.5;       4.6;       4.4;       4.7;
+
+
+Nombre moyen de jours avec rafales;
+>= 16 m/s   ;       7.8;       8.9;       9.2;       8.6;       6.7;       5.7;       7.0;       5.9;       6.6;       7.1;       7.6;       8.4;      89.4;
+>= 28 m/s   ;       0.1;       0.3;       0.5;       0.3;       0.0;       0.1;         .;       0.1;       0.1;       0.3;       0.2;       0.3;       2.5;
+(16 m/s = 58 km/h,  28 m/s = 100 km/h);
+
+
+Nombre moyen de jours avec ;
+Données non disponibles;
+
+Données non disponibles;
+
+Données non disponibles;
+
+Neige       ;       0.9;       0.5;       0.0;       0.0;         .;         .;         .;         .;         .;         .;       0.3;       0.2;       1.9;
+
+- : donnée manquante;  . : donnée égale à 0;
+
+
+Ces statistiques sont établies sur la période 1991-2020 sauf pour les paramètres suivants :  ETP (2001-2020);
+
