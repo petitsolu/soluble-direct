@@ -75,6 +75,7 @@ tests/               tests des sources sur fichiers d'exemple
 | Ember, données mensuelles sur l'électricité | CC BY 4.0 |
 | RTE, Écowatt et prévisions de production | données publiques RTE, réutilisation libre avec mention de la source |
 | SDES, tableau de bord des mobilités durables (voitures, vélo) | ODbL (vélo : © contributeurs OpenStreetMap) |
+| Ville de Paris, comptage vélo (compteurs permanents, 13 mois glissants) | ODbL |
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
 | Our World in Data (Ember, Global Carbon Project, AIE) | CC BY 4.0 |
 | Banque mondiale | CC BY 4.0 |
