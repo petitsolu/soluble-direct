@@ -8,7 +8,7 @@
     atlas: 'Biodiversité locale', ecoute: 'Violences', lecture: 'Wikipédia',
     borne: 'Recharge', voiture: 'Voiture électrique',
     micro: 'Épisode', parite: 'Parité', champ: 'Agriculture bio',
-    covoit: 'Covoiturage', crue: 'Crues', air: "Qualité de l'air", cantine: 'Cantines', salaire: 'Égalité au travail', ecowatt: 'Écowatt', vigilance: 'Vigilance météo', pesticide: 'Pesticides', pollen: 'Pollens'};
+    covoit: 'Covoiturage', crue: 'Crues', air: "Qualité de l'air", cantine: 'Cantines', salaire: 'Égalité au travail', ecowatt: 'Écowatt', vigilance: 'Vigilance météo', pesticide: 'Pesticides', pollen: 'Pollens', avalanche: 'Avalanches'};
   const THEMES = [['tout', 'Tout'], ['energie', 'Énergie'], ['eau', 'Eau'], ['air', 'Air'], ['climat', 'Climat'], ['territoires', 'Territoires'], ['logement', 'Logement'], ['reemploi', 'Réemploi'], ['vivant', 'Vivant'], ['mobilite', 'Mobilité'], ['alimentation', 'Alimentation'], ['egalite', 'Égalité'], ['violences', 'Violences'], ['societe', 'Société']];
   const POL = {go: 'Ça avance', no: 'Reste à faire', info: 'Constat'};
   const COLOR = {go: '#C1FF72', no: '#ED1D50', info: '#FFFFFF'};
@@ -35,6 +35,7 @@
     ['GASPAR', 'Géorisques, arrêtés de catastrophe naturelle (GASPAR)', 'https://www.georisques.gouv.fr/donnees/bases-de-donnees/base-gaspar', 'Licence Ouverte 2.0'],
     ['PCAET', 'ADEME, Territoires & Climat (plans climat)', 'https://data.ademe.fr/datasets/pcaet-(v2)-demarches-partie-1-entete', 'Licence Ouverte 2.0'],
     ['Géovélo', 'Linéaire cyclable (Géovélo, tableau de bord des mobilités durables)', 'https://www.data.gouv.fr/datasets/69b9882f87859d3898fe1171/', 'ODbL, © contributeurs OpenStreetMap'],
+    ["contrôle sanitaire de l'eau potable", "Ministère de la Santé (ARS), contrôle sanitaire de l'eau potable (Hub'Eau)", 'https://hubeau.eaufrance.fr/page/api-qualite-eau-potable', 'Licence Ouverte 2.0'],
     ['Ville de Paris, comptage vélo', 'Ville de Paris, comptage vélo (compteurs permanents)', 'https://opendata.paris.fr/explore/dataset/comptage-velo-donnees-compteurs/', 'ODbL'],
     ['OFB', 'OFB, Atlas de la biodiversité communale', 'https://www.data.gouv.fr/datasets/atlas-de-la-biodiversite-communale-abc/', 'Licence Ouverte 2.0'],
     ['SSMSI', "SSMSI, délinquance enregistrée (ministère de l'Intérieur)", 'https://www.data.gouv.fr/datasets/621df2954fa5a3b5a023e23c/', 'Licence Ouverte 2.0'],
@@ -58,7 +59,9 @@
     ['ma cantine', 'ma cantine, cantines et objectifs EGalim', 'https://www.data.gouv.fr/datasets/685a99a9e3d7d24940dcda3f/', 'Licence Ouverte 2.0'],
     ['Egapro', "Index de l'égalité professionnelle (Egapro)", 'https://egapro.travail.gouv.fr/', 'données publiques'],
     ['Ember', 'Ember, données mensuelles sur l’électricité', 'https://ember-energy.org/data/monthly-electricity-data/', 'CC BY 4.0'],
-    ['Météo-France', 'Météo-France, vigilance météorologique', 'https://vigilance.meteofrance.fr/', 'Licence Ouverte 2.0'],
+    ['Météo-France, vigilance', 'Météo-France, vigilance météorologique', 'https://vigilance.meteofrance.fr/', 'Licence Ouverte 2.0'],
+    ['Météo-France, observations', 'Météo-France, observations des stations et fiches climatologiques (normales 1991-2020)', 'https://portail-api.meteofrance.fr/', 'Licence Ouverte 2.0'],
+    ["Météo-France, bulletins d'estimation", "Météo-France, bulletins d'estimation du risque d'avalanche", 'https://meteofrance.com/meteo-montagne', 'Licence Ouverte 2.0'],
     ['Écowatt', 'RTE, Écowatt', 'https://www.monecowatt.fr/', 'données publiques RTE, réutilisation libre avec mention de la source (CGU Data RTE, art. 9)']];
   const SCALES = ['fr', 'eu', 'mo', 'po'];
   const EP_OK = /^https:\/\/csoluble\.media\/[A-Za-z0-9\-._~\/%]*$/;
