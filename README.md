@@ -47,7 +47,7 @@ Aucun cookie sans votre accord ou votre geste. La mesure d'audience (Google Anal
 
 ## Comment c'est fait
 
-Une page statique, sans serveur : toutes les 15 minutes, un script Python (bibliothèque standard uniquement) interroge les sources publiques, vérifie chaque valeur et publie le résultat sur GitHub Pages. Le navigateur du visiteur ne contacte que ce site. Chaque source est indépendante : si l'une est en panne, les autres s'affichent, et la raison est notée dans `data.json`.
+Une page statique, sans serveur : toutes les 15 minutes, un script Python (bibliothèque standard, plus Pillow, version figée et vérifiée par empreinte, pour dessiner l'image de partage du chiffre du jour) interroge les sources publiques, vérifie chaque valeur et publie le résultat sur GitHub Pages. Le navigateur du visiteur ne contacte que ce site. Chaque source est indépendante : si l'une est en panne, les autres s'affichent, et la raison est notée dans `data.json`.
 
 Sécurité : politique de sécurité du contenu stricte, données insérées comme du texte, liens filtrés, actions GitHub épinglées par empreinte, workflow en lecture seule. Aucune clé dans le code : les rares clés d'accès gratuites (RTE, Global Forest Watch) sont rangées dans les secrets chiffrés de GitHub.
 
