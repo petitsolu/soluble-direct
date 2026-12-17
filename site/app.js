@@ -35,6 +35,7 @@
     ['GASPAR', 'Géorisques, arrêtés de catastrophe naturelle (GASPAR)', 'https://www.georisques.gouv.fr/donnees/bases-de-donnees/base-gaspar', 'Licence Ouverte 2.0'],
     ['PCAET', 'ADEME, Territoires & Climat (plans climat)', 'https://data.ademe.fr/datasets/pcaet-(v2)-demarches-partie-1-entete', 'Licence Ouverte 2.0'],
     ['Géovélo', 'Linéaire cyclable (Géovélo, tableau de bord des mobilités durables)', 'https://www.data.gouv.fr/datasets/69b9882f87859d3898fe1171/', 'ODbL, © contributeurs OpenStreetMap'],
+    ['Ville de Paris, comptage vélo', 'Ville de Paris, comptage vélo (compteurs permanents)', 'https://opendata.paris.fr/explore/dataset/comptage-velo-donnees-compteurs/', 'ODbL'],
     ['OFB', 'OFB, Atlas de la biodiversité communale', 'https://www.data.gouv.fr/datasets/atlas-de-la-biodiversite-communale-abc/', 'Licence Ouverte 2.0'],
     ['SSMSI', "SSMSI, délinquance enregistrée (ministère de l'Intérieur)", 'https://www.data.gouv.fr/datasets/621df2954fa5a3b5a023e23c/', 'Licence Ouverte 2.0'],
     ['DIHAL', 'DIHAL, hébergement des femmes victimes de violences', 'https://www.info.gouv.fr/organisation/delegation-interministerielle-a-l-hebergement-et-a-l-acces-au-logement/laction-pour-les-victimes-de-violences', 'information publique'],
