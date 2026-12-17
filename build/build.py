@@ -2844,6 +2844,13 @@ MERCI = ("Merci d'avoir pris le temps de lire ce récap. Chaque soir, il rassemb
          "c'est la meilleure façon de soutenir un média indépendant.\n\nSimon Icard, Soluble(s)")
 
 IMG_FONTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts')
+def fige(t, w):
+    """Une image partagée reste en ligne : « en ce moment » ou « aujourd'hui » y deviennent la date et l'heure du relevé."""
+    if not w or not re.search(r"en ce moment|aujourd'hui", t): return t
+    jour, _, heure = w.partition(', ')
+    quand = f"le {jour} à {heure}" if heure else f"le {jour}"
+    t = re.sub(r"(,?) en ce moment", lambda m: m.group(1) + " " + quand, t)
+    return re.sub(r"aujourd'hui", f"le {jour}", t)
 def image_partage(e, surtitre, chemin):
     """Image 1200×630 du chiffre du jour (cartes de lien X, Bluesky, Threads), à la charte. Sans Pillow : rien, et l'image fixe og.png reste."""
     vend = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.vendor')  # Pillow installé là par le workflow (version figée par empreinte)
@@ -2874,7 +2881,7 @@ def image_partage(e, surtitre, chemin):
     while taille > 70 and f('archivo-black', taille).getlength(big) > W - 2 * M: taille -= 6
     d.text((M, 200), big, font=f('archivo-black', taille), fill=pol_c)
     y = 200 + int(taille * 1.08)
-    f3 = f('archivo-600', 38); mots, lignes, cur = propre(e.get('t', ''), f3).split(), [], ''
+    f3 = f('archivo-600', 38); mots, lignes, cur = propre(fige(e.get('t', ''), e.get('w', '')), f3).split(), [], ''
     for m in mots:
         essai = (cur + ' ' + m).strip()
         if f3.getlength(essai) <= W - 2 * M: cur = essai
