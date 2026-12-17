@@ -1122,6 +1122,50 @@ def cyclable(L):
             add('fr', 'velo', D['n'], '+' + fr(g) + ' km', "de pistes cyclables et voies vertes en un an dans le département.",
                 f"{fr(km)} km au total au 1er janvier {y}. Source participative, à lire comme une tendance.", SRC, f'au 1er janv. {y}', D['xy'], th='mobilite', pol='go')
 
+# ---------------------------------------------------------------- MOBILITÉ : compteurs vélo de Paris (Ville de Paris, ODbL)
+# Passages horaires sur ~100 compteurs permanents, 13 mois glissants, publiés avec quelques jours de retard et parfois des trous.
+# Un seul jour dépend trop de la météo : on compare 4 semaines aux mêmes jours de la semaine un an plus tôt (-364 j),
+# compteur par compteur et jour par jour, seulement quand les deux jours sont complets (24 relevés).
+PARIS_VELO = 'https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/comptage-velo-donnees-compteurs/records?'
+JOURS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche']
+def jours_velo(d0, d1):
+    q = {'select': 'sum(sum_counts) as t, count(*) as n', 'group_by': "id_compteur, date_format(date,'yyyy-MM-dd') as j",
+         'where': f"date>=date'{d0}' and date<date'{d1}'", 'limit': '-1', 'timezone': 'Europe/Paris'}
+    r = json.loads(get(PARIS_VELO + urllib.parse.urlencode(q)))
+    return {f"{x['id_compteur']}|{x['j']}": x['t'] for x in (r.get('results') or [])
+            if x.get('n') == 24 and isinstance(x.get('t'), (int, float)) and x.get('id_compteur') and x.get('j')}
+def compteurs_velo(L):
+    def fetch():
+        today = dt.date.today()
+        A = jours_velo(str(today - dt.timedelta(days=40)), str(today))
+        par_jour = collections.Counter(k.split('|')[1] for k in A)
+        if not par_jour: return None
+        plein = max(par_jour.values())
+        fin = max(j for j, n in par_jour.items() if n >= 0.9 * plein)  # dernier jour publié en entier
+        f = dt.date.fromisoformat(fin); d0 = f - dt.timedelta(days=27)
+        B_ = jours_velo(str(d0 - dt.timedelta(days=364)), str(f - dt.timedelta(days=363)))
+        ta = tb = 0; jours, compteurs = set(), set()
+        for k, v in A.items():
+            c, j = k.split('|'); jd = dt.date.fromisoformat(j)
+            if not d0 <= jd <= f: continue
+            w = B_.get(f"{c}|{jd - dt.timedelta(days=364)}")
+            if w is None: continue
+            ta += v; tb += w; jours.add(j); compteurs.add(c)
+        dernier = sum(v for k, v in A.items() if k.endswith('|' + fin))
+        return {'ta': ta, 'tb': tb, 'jours': len(jours), 'compteurs': len(compteurs), 'd0': str(d0), 'fin': fin,
+                'dernier': dernier, 'n_dernier': par_jour[fin]}
+    c = cached('velo-paris.json', 6, fetch)
+    if not c or c['jours'] < 18 or c['compteurs'] < 50 or c['tb'] <= 0: return  # trop de trous : pas de comparaison honnête
+    evo = (c['ta'] / c['tb'] - 1) * 100
+    if abs(evo) > 60: return  # écart invraisemblable : panne de compteurs plutôt que changement de pratique
+    f = dt.date.fromisoformat(c['fin']); d0 = dt.date.fromisoformat(c['d0'])
+    SRC = 'Ville de Paris, comptage vélo (ODbL)'
+    add('fr', 'velo', 'Paris', ('+' if evo >= 0 else '−') + fr(abs(evo)) + ' %',
+        "de passages de vélos sur les compteurs de Paris en 4 semaines, par rapport aux mêmes jours de l'an dernier.",
+        f"{fr(c['ta'] / 1e6, 1)} million{'s' if c['ta'] >= 2e6 else ''} de passages du {d0.day} {MOIS[d0.month-1]} au {f.day} {MOIS[f.month-1]}, sur {c['compteurs']} compteurs "
+        f"relevés les deux années. {JOURS[f.weekday()].capitalize()} {f.day} {MOIS[f.month-1]} : {fr(c['dernier'])} passages.",
+        SRC, f"au {f.day} {MOIS[f.month-1]} {f.year}", L['com'].get('75056'), th='mobilite', pol='go' if evo > 0 else 'info')
+
 # ---------------------------------------------------------------- VIVANT : atlas de la biodiversité communale (OFB)
 ABC = DG + 'dd9361b1-c815-4c0c-838b-ef47e9b9a355'
 def atlas_biodiversite(L):
@@ -2802,7 +2846,7 @@ def main():
     errors, vides = [], []
     os.makedirs(CACHE, exist_ok=True)
     for part in (podcast, france, monde, eau, logement, vivant, mobilite, biomethane, nappes, reemploi, europe_live, co2_air, secheresse, sncf_regularite, climate_pulse, el_nino, banquise, gistemp, feux,
-                 artificialisation, catnat, plans_climat, cyclable, atlas_biodiversite, violences, wikipedia, faits_annuels,
+                 artificialisation, catnat, plans_climat, cyclable, compteurs_velo, atlas_biodiversite, violences, wikipedia, faits_annuels,
                  bornes, voitures, ev_monde, elues, parlements, agriculture_bio, pesticides, etiages, pollen, deforestation,
                  covoiturage, crues, air, cantines, egapro, ember_mois, ecowatt, previsions, vigilance_meteo):
         start, last = len(EV), os.path.join(CACHE, f'dernier-{part.__name__}.json')
