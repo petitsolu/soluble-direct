@@ -7,10 +7,10 @@ Toutes les cinq secondes, un fait vérifiable sur la transition écologique et s
 ## Ce qu'on y trouve
 
 - **Énergie** : production d'électricité et part des renouvelables en temps réel, signal Écowatt, prévisions solaires et éoliennes du lendemain, CO₂ par kWh, centrales solaires, parcs éoliens et batteries mis en service, méthaniseurs.
-- **Eau** : débit des grandes rivières et niveau des nappes, comparés à la même période des années précédentes ; restrictions d'eau en vigueur ; vigilance crues ; petits cours d'eau à sec (observatoire des étiages de l'OFB).
+- **Eau** : débit des grandes rivières et niveau des nappes, comparés à la même période des années précédentes ; restrictions d'eau en vigueur ; vigilance crues ; petits cours d'eau à sec (observatoire des étiages de l'OFB) ; qualité de l'eau du robinet (pesticides, nitrates, PFAS).
 - **Air** : indice de la qualité de l'air du jour dans les communes, avec le polluant en cause ; risque pollinique en saison.
-- **Climat** : températures de l'air et des océans, El Niño, banquise, CO₂ atmosphérique, surfaces brûlées, puits de carbone des forêts.
-- **Territoires, logement, réemploi, vivant, mobilité, alimentation, égalité, société** : sols artificialisés, plans climat, diagnostics de performance énergétique, réparateurs, atlas de la biodiversité, perte de forêts tropicales, pistes cyclables, covoiturage, voitures électriques et bornes de recharge, agriculture bio, ventes de pesticides, cantines, part des femmes parmi les élus, index d'égalité professionnelle…
+- **Climat** : vigilance météo, températures des grandes villes comparées aux normales, risque d'avalanche, températures de l'air et des océans, El Niño, banquise, CO₂ atmosphérique, surfaces brûlées, puits de carbone des forêts.
+- **Territoires, logement, réemploi, vivant, mobilité, alimentation, égalité, société** : sols artificialisés, plans climat, diagnostics de performance énergétique, réparateurs, atlas de la biodiversité, perte de forêts tropicales, pistes cyclables, compteurs vélo de Paris, covoiturage, voitures électriques et bornes de recharge, agriculture bio, ventes de pesticides, cantines, part des femmes parmi les élus, index d'égalité professionnelle…
 - **Podcast** : les épisodes de Soluble(s), du plus récent au plus ancien, à écouter sur place ou sur votre plateforme.
 
 Chaque fait peut être partagé en image (la source et la date restent toujours incrustées) ou par lien direct.
@@ -49,7 +49,7 @@ Aucun cookie sans votre accord ou votre geste. La mesure d'audience (Google Anal
 
 Une page statique, sans serveur : toutes les 15 minutes, un script Python (bibliothèque standard, plus Pillow, version figée et vérifiée par empreinte, pour dessiner l'image de partage du chiffre du jour) interroge les sources publiques, vérifie chaque valeur et publie le résultat sur GitHub Pages. Le navigateur du visiteur ne contacte que ce site. Chaque source est indépendante : si l'une est en panne, les autres s'affichent, et la raison est notée dans `data.json`.
 
-Sécurité : politique de sécurité du contenu stricte, données insérées comme du texte, liens filtrés, actions GitHub épinglées par empreinte, workflow en lecture seule. Aucune clé dans le code : les rares clés d'accès gratuites (RTE, Global Forest Watch) sont rangées dans les secrets chiffrés de GitHub.
+Sécurité : politique de sécurité du contenu stricte, données insérées comme du texte, liens filtrés, actions GitHub épinglées par empreinte, workflow en lecture seule. Aucune clé dans le code : les rares clés d'accès gratuites (RTE, Global Forest Watch, Météo-France) sont rangées dans les secrets chiffrés de GitHub.
 
 ```
 .github/workflows/   la mise à jour toutes les 15 minutes
@@ -76,6 +76,8 @@ tests/               tests des sources sur fichiers d'exemple
 | RTE, Écowatt et prévisions de production | données publiques RTE, réutilisation libre avec mention de la source |
 | SDES, tableau de bord des mobilités durables (voitures, vélo) | ODbL (vélo : © contributeurs OpenStreetMap) |
 | Ville de Paris, comptage vélo (compteurs permanents, 13 mois glissants) | ODbL |
+| Contrôle sanitaire de l'eau potable (ARS, via Hub'Eau) | Licence Ouverte 2.0 |
+| Météo-France : vigilance météorologique, observations des stations, fiches climatologiques 1991-2020, bulletins d'estimation du risque d'avalanche | Licence Ouverte 2.0 |
 | Energy-Charts (Fraunhofer ISE) | CC BY 4.0 |
 | Our World in Data (Ember, Global Carbon Project, AIE) | CC BY 4.0 |
 | Banque mondiale | CC BY 4.0 |
