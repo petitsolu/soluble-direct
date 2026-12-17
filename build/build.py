@@ -50,6 +50,8 @@ def get(url, timeout=60, cap=MAX_BYTES):
             msg = str(e)
             if 'Tunnel connection failed' in msg or 'Name or service not known' in msg or 'nodename nor servname' in msg:
                 DEAD.add(host); break  # hôte bloqué ou inexistant : inutile d'insister
+            if isinstance(e, TimeoutError) or 'timed out' in msg:
+                DEAD.add(host); break  # hôte qui ne répond plus : on ne l'attend pas pour chacune de ses adresses
             import time; time.sleep(3 * (attempt + 1))  # coupure passagère : on patiente puis on réessaie
         except Exception as e:
             err = e
@@ -3063,7 +3065,7 @@ def publier_jour(out):
         pass
 
 PART_MAX_S = 240
-class TropLong(Exception): pass
+class TropLong(BaseException): pass  # BaseException : les « except Exception » des sources ne peuvent pas l'avaler
 def _trop_long(sig, frame): raise TropLong(f'source trop lente (plus de {PART_MAX_S} s), abandonnée pour ce passage')
 def main():
     if hasattr(signal, 'SIGALRM'): signal.signal(signal.SIGALRM, _trop_long)
@@ -3086,7 +3088,7 @@ def main():
                 vides.append(part.__name__)
             if len(EV) > start:  # on garde la dernière bonne récolte de chaque source, avec son heure
                 json.dump({'_t': dt.datetime.now().timestamp(), 'ev': EV[start:]}, open(last, 'w', encoding='utf-8'), ensure_ascii=False)
-        except Exception as e:
+        except (Exception, TropLong) as e:
             del EV[start:]
             errors.append(f'{part.__name__}: {type(e).__name__} {e}'[:200])
             if isinstance(e, Incoherent):  # chiffre invraisemblable : on ne ressert surtout pas l'ancienne fiche
